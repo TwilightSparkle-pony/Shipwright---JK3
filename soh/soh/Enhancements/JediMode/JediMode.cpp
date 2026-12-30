@@ -130,7 +130,7 @@ Pose Sample(const Clip& c, float frame) {
     const int i = std::min((int)frame, c.frames - 1);
     const s16* a = c.data + i * kFrameValues;
     const s16* b = c.data + ((i + 1) % c.frames) * kFrameValues;
-    const float t = frame - i;
+    const float t = frame - (float)i;
     const int r = LINK_IS_ADULT ? 0 : 66;
     Pose p;
     p.root = Lerp({ (f32)a[r], (f32)a[r + 1], (f32)a[r + 2] }, { (f32)b[r], (f32)b[r + 1], (f32)b[r + 2] }, t);
@@ -410,11 +410,11 @@ void DrawStrip(GraphicsContext* gfxCtx, Gfx*& g, const Tex& t, const float* x, c
     for (int i = 0; i < rows * 2; i++) {
         const float side = (i & 1) ? 1.0f : -1.0f;
         vtx[i] = {};
-        vtx[i].v.ob[0] = x[i / 2];
-        vtx[i].v.ob[1] = sy * side;
-        vtx[i].v.ob[2] = sz * side;
-        vtx[i].v.tc[0] = (i & 1) ? (t.w - 1) * 32 : 0;
-        vtx[i].v.tc[1] = (s16)(v[i / 2] * (t.h - 1) * 32);
+        vtx[i].v.ob[0] = (s16)x[i / 2];
+        vtx[i].v.ob[1] = (s16)(sy * side);
+        vtx[i].v.ob[2] = (s16)(sz * side);
+        vtx[i].v.tc[0] = (s16)((i & 1) ? (t.w - 1) * 32 : 0);
+        vtx[i].v.tc[1] = (s16)(v[i / 2] * (float)((t.h - 1) * 32));
         vtx[i].v.cn[0] = vtx[i].v.cn[1] = vtx[i].v.cn[2] = vtx[i].v.cn[3] = 255;
     }
     LoadTex(g, t);
