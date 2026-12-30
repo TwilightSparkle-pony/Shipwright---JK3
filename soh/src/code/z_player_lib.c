@@ -6,6 +6,7 @@
 #include "overlays/actors/ovl_Demo_Effect/z_demo_effect.h"
 
 #include <libultraship/bridge/resourcebridge.h>
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/Enhancements/randomizer/draw.h"
@@ -1792,6 +1793,8 @@ void Player_PostLimbDrawGameplay(PlayState* play, s32 limbIndex, Gfx** dList, Ve
     if (*dList != NULL) {
         Matrix_MultVec3f(&sZeroVec, D_80160000);
     }
+
+    JediMode_PostLimbDraw(play, this, limbIndex);
 
     if (limbIndex == PLAYER_LIMB_L_HAND) {
         MtxF sp14C;
