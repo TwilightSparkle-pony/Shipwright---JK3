@@ -39,6 +39,11 @@ void Mouse_UpdateAll() {
     Mouse_UpdatePosRel();
 }
 
+void Mouse_GetDelta(s32* x, s32* y) {
+    *x = mouseCoordRel.x;
+    *y = mouseCoordRel.y;
+}
+
 void Mouse_HandleThirdPerson(f32* newCamX, f32* newCamY) {
     if (MOUSE_ENABLED && !CVarGetInteger(CVAR_SETTING("DisableThirdPersonMouse"), 0)) {
         *newCamX -= mouseCoordRel.x * 40.0f;

@@ -21,6 +21,7 @@
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "objects/object_link_child/object_link_child.h"
 #include <soh/Enhancements/custom-message/CustomMessageTypes.h>
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "soh/Enhancements/game-interactor/vanilla-behavior/GIVanillaBehavior.h"
 #include "soh/Enhancements/item-tables/ItemTableTypes.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
@@ -8343,7 +8344,7 @@ void Player_Action_Idle(Player* this, PlayState* play) {
     s16 yawTarget;
     s16 yawDiff;
 
-    if (idleAnimResult > IDLE_ANIM_NONE) {
+    if (idleAnimResult > IDLE_ANIM_NONE && !JediMode_IsPosing(this)) {
         Player_ProcessFidgetAnimSfxList(this, idleAnimResult - 1);
     }
 
