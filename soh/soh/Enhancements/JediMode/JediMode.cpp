@@ -4,6 +4,7 @@
 #include "JediMode.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
+#include "soh/frame_interpolation.h"
 #include <ship/Context.h>
 #include <ship/window/Window.h>
 #include <ship/window/gui/Gui.h>
@@ -450,7 +451,18 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
     DrawStrip(play->state.gfxCtx, g, sTex["line_" + color], lx, lv, 2, 190.0f, e);
 }
 
-void DrawSaber(PlayState* play, Player* p, const char* hiltName) {
+void Register() {
+    sLoaded = Load();
+    COND_HOOK(OnPlayerUpdate, sLoaded, Update);
+    COND_HOOK(OnPlayDrawBegin, sLoaded, DrawBegin);
+    COND_HOOK(OnPlayDrawEnd, sLoaded, DrawEnd);
+}
+
+RegisterShipInitFunc sInit(Register);
+} // namespace
+
+// Outside the namespace because OPEN_DISPS declares game functions where it is used.
+static void DrawSaber(PlayState* play, Player* p, const char* hiltName) {
     const Hilt& h = sHilts[hiltName];
     const float k = LINK_IS_ADULT ? 1.0f : kChildScale;
     OPEN_DISPS(play->state.gfxCtx);
@@ -482,16 +494,6 @@ void DrawSaber(PlayState* play, Player* p, const char* hiltName) {
     Matrix_Pop();
     CLOSE_DISPS(play->state.gfxCtx);
 }
-
-void Register() {
-    sLoaded = Load();
-    COND_HOOK(OnPlayerUpdate, sLoaded, Update);
-    COND_HOOK(OnPlayDrawBegin, sLoaded, DrawBegin);
-    COND_HOOK(OnPlayDrawEnd, sLoaded, DrawEnd);
-}
-
-RegisterShipInitFunc sInit(Register);
-} // namespace
 
 extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex) {
     // sSwapped is only set for the real player, so pause-screen and Dark Link drawing are unaffected.
