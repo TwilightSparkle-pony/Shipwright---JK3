@@ -31,7 +31,8 @@ void Player_Action_Roll(Player* player, PlayState* play);
 
 namespace {
 constexpr int kLimbs = 22;       // root position + 21 rotations
-constexpr int kFrameValues = 69; // the above as Vec3s, then child root position
+constexpr int kFrameValues = 75; // the above as Vec3s, child root position, right and left blade angle in the hand
+constexpr int kUpper = 10;       // limbs from here up are the upper body
 constexpr float kChildScale = 0.6923f;
 constexpr int kFadeTicks = 4;
 
@@ -55,6 +56,7 @@ struct Quat {
 struct Pose {
     Vec3f root;
     Quat rot[kLimbs];
+    Quat blade[2]; // right, left
 };
 
 std::vector<u8> sPak;
@@ -68,7 +70,7 @@ const char* const kStance[] = { "BOTH_STAND2", "BOTH_SABERDUAL_STANCE", "BOTH_SA
 const char* const kWalk[] = { "BOTH_WALK2", "BOTH_WALK_DUAL", "BOTH_WALK_STAFF" };
 const char* const kRun[] = { "BOTH_RUN2", "BOTH_RUN_DUAL", "BOTH_RUN_STAFF" };
 const char* const kWalkBack[] = { "BOTH_WALKBACK2", "BOTH_WALKBACK_DUAL", "BOTH_WALKBACK_STAFF" };
-const char* const kRunBack[] = { "BOTH_RUNBACK2", "BOTH_RUNBACK_DUAL", "BOTH_RUNBACK_STAFF" };
+const char* const kRunBack[] = { "BOTH_RUNBACK2", "BOTH_RUNBACK2", "BOTH_RUNBACK2" };
 const char* const kColors[] = { "blue", "green", "red", "yellow", "orange", "purple" };
 
 bool sActive = false;
@@ -137,6 +139,9 @@ Pose Sample(const Clip& c, float frame) {
     for (int l = 1; l < kLimbs; l++) {
         p.rot[l] = Blend(FromEuler(a + l * 3), FromEuler(b + l * 3), t, true);
     }
+    for (int h = 0; h < 2; h++) {
+        p.blade[h] = Blend(FromEuler(a + 69 + h * 3), FromEuler(b + 69 + h * 3), t, true);
+    }
     return p;
 }
 
@@ -182,7 +187,7 @@ bool Load() {
     }
     sPak.assign(std::istreambuf_iterator<char>(f), {});
     size_t o = 4;
-    bool ok = sPak.size() > 16 && memcmp(sPak.data(), "JLK1", 4) == 0;
+    bool ok = sPak.size() > 16 && memcmp(sPak.data(), "JLK2", 4) == 0;
     auto read = [&](void* dst, size_t n) {
         if (!ok || o + n > sPak.size()) {
             ok = false;
@@ -319,11 +324,13 @@ void Update() {
     const float speed = fabsf(p->linearVelocity);
     const bool back = ABS((s16)(p->yaw - p->actor.shape.rot.y)) > 0x5000;
     float rate = 1.0f;
+    bool legsOnly = false;
     if (speed < 0.3f) {
         SetClip(kStance[sType]);
     } else if (speed < 3.5f) {
         SetClip(back ? kWalkBack[sType] : kWalk[sType]);
         rate = std::clamp(speed / 2.0f, 0.5f, 1.5f);
+        legsOnly = sType == SINGLE; // a single blade is walked with in its stance, the others have full body walks
     } else {
         SetClip(back ? kRunBack[sType] : kRun[sType]);
         rate = std::clamp(speed / 6.0f, 0.6f, 1.5f);
@@ -333,11 +340,19 @@ void Update() {
     }
     sFrame = fmodf(sFrame + sClip->fps / 20.0f * rate, (float)sClip->frames);
     Pose target = Sample(*sClip, sFrame);
+    if (legsOnly) {
+        const Pose stance = Sample(sClips[kStance[sType]], 0.0f);
+        std::copy(stance.rot + kUpper, stance.rot + kLimbs, target.rot + kUpper);
+        std::copy(stance.blade, stance.blade + 2, target.blade);
+    }
     if (sFade > 0) {
         const float t = 1.0f - (float)--sFade / kFadeTicks;
         target.root = Lerp(sFadeFrom.root, target.root, t);
         for (int l = 1; l < kLimbs; l++) {
             target.rot[l] = Blend(sFadeFrom.rot[l], target.rot[l], t, false);
+        }
+        for (int h = 0; h < 2; h++) {
+            target.blade[h] = Blend(sFadeFrom.blade[h], target.blade[h], t, false);
         }
     }
     sPose = target;
@@ -462,12 +477,16 @@ RegisterShipInitFunc sInit(Register);
 } // namespace
 
 // Outside the namespace because OPEN_DISPS declares game functions where it is used.
-static void DrawSaber(PlayState* play, Player* p, const char* hiltName) {
+static void DrawSaber(PlayState* play, Player* p, const char* hiltName, int hand) {
     const Hilt& h = sHilts[hiltName];
     const float k = LINK_IS_ADULT ? 1.0f : kChildScale;
     OPEN_DISPS(play->state.gfxCtx);
     Matrix_Push();
-    Matrix_Translate(0.0f, LINK_IS_ADULT ? 350.0f : 230.0f, 0.0f, MTXMODE_APPLY);
+    Matrix_Translate(0.0f, LINK_IS_ADULT ? 300.0f : 200.0f, 0.0f, MTXMODE_APPLY);
+    if (sPoseValid) {
+        const Vec3s a = ToEuler(sPose.blade[hand]);
+        Matrix_RotateZYX(a.x, a.y, a.z, MTXMODE_APPLY);
+    }
     Matrix_Scale(k, k, k, MTXMODE_APPLY);
 
     Gfx_SetupDL_25Xlu(play->state.gfxCtx);
@@ -501,8 +520,8 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
         return;
     }
     if (limbIndex == PLAYER_LIMB_R_HAND) {
-        DrawSaber(play, player, sType == STAFF ? "saber_dual_1" : "saber_1");
+        DrawSaber(play, player, sType == STAFF ? "saber_dual_1" : "saber_1", 0);
     } else if (limbIndex == PLAYER_LIMB_L_HAND && sType == DUAL) {
-        DrawSaber(play, player, "saber_1");
+        DrawSaber(play, player, "saber_1", 1);
     }
 }
