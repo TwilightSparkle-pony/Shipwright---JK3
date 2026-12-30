@@ -1826,6 +1826,20 @@ void SohMenu::AddMenuEnhancements() {
         .CVar(CVAR_ENHANCEMENT("HorsebackArcheryBothPrizes"))
         .Options(CheckboxOptions().Tooltip("Link can win both Horseback Archery prizes in one attempt"));
 
+    // Jedi Mode
+    path.sidebarName = "Jedi Mode";
+    AddSidebarEntry("Enhancements", path.sidebarName, 3);
+    path.column = SECTION_COLUMN_1;
+
+    AddWidget(path, "Camera Distance: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.CameraDistance"))
+        .Options(FloatSliderOptions().Min(0.5f).Max(3.0f).DefaultValue(1.25f).Format("%.2fx").Tooltip(
+            "How far the camera follows behind Link while the saber is out. 1.00x is Jedi Academy's own distance."));
+    AddWidget(path, "Force Jump Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.JumpLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "How high holding jump can carry Link. 3 is the highest upgrade, 0 is an ordinary jump."));
+
     // Extra Modes
     path.sidebarName = "Extra Modes";
     AddSidebarEntry("Enhancements", path.sidebarName, 3);

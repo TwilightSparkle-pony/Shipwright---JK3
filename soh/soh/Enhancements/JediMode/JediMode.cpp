@@ -2,11 +2,14 @@
 // All art and motion is read from jedilink.pak, which each player builds from their own files. Nothing is bundled here.
 //   1 draw / put away, 2 blade type (single, dual, staff), 3 blade color
 //   Blade out: mouse look, WASD, Shift walk, Space jump (hold to go higher), C crouch, left mouse or Ctrl swing,
-//   L or middle mouse changes style, R or Enter is the game's own A button, Tab or M opens the pause menu.
+//   right mouse or Alt throws the blade (kicks with the staff), L or middle mouse changes style, R or Enter is the game's own A button, Tab or M opens the pause menu.
 #include "JediMode.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
 #include "soh/frame_interpolation.h"
+#include "soh/Notification/Notification.h"
+#include "soh/cvar_prefixes.h"
+#include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/Context.h>
 #include <ship/window/Window.h>
 #include <ship/window/gui/Gui.h>
@@ -116,7 +119,7 @@ Track sLegs, sTorso;
 enum Side { BR, R, TR, T, TL, L, BL, B, SIDE_MAX };
 const char* const kSide[] = { "BR", "_R", "TR", "T_", "TL", "_L", "BL", "B_" };
 const Side kSwingEnd[] = { TL, L, BL, B, BR, Side::R, TR, B }; // by start side
-enum Phase { READY, WINDUP, SWING, LINK, RECOVER };
+enum Phase { READY, WINDUP, SWING, LINK, RECOVER, KICK, PARRY };
 Phase sPhase = READY;
 Side sFrom = Side::R;
 int sChain = 0;
@@ -139,6 +142,18 @@ const char* sAirClip = "BOTH_JUMP1";
 
 bool sCamValid = false;
 Vec3f sCamTarget, sCamEye;
+bool sFixed = false; // the scene insists on its own camera
+
+// The thrown blade.
+enum Throw { HELD, AWAY, COMING };
+Throw sThrow = HELD;
+Vec3f sThrowPos;
+float sThrowSpin = 0.0f;
+int sThrowTicks = 0;
+
+Vec3f sHeadCenter;
+bool sHeadKnown = false;
+Vec3f sHandPos;
 
 bool sSwapped = false;
 Vec3s sSavedJoints[kLimbs];
@@ -415,6 +430,10 @@ void StartSwing(Player* p) {
     sChain++;
 }
 
+bool Swinging() {
+    return sPhase != READY && sPhase != PARRY;
+}
+
 bool ChainAllowed() {
     if (sType != SINGLE || sStyle == 1) {
         return true;
@@ -424,7 +443,11 @@ bool ChainAllowed() {
 
 void UpdateSwing(Player* p, bool attackHeld, bool attackPressed) {
     sAttackQueued = attackHeld || (sAttackQueued && sPhase != READY) || attackPressed;
-    if (sPhase == READY) {
+    if (sThrow != HELD && sType != DUAL) { // empty handed until it comes back
+        sAttackQueued = false;
+        return;
+    }
+    if (sPhase == READY || (sPhase == PARRY && sAttackQueued)) {
         if (sAttackQueued) {
             sAttackQueued = attackHeld;
             sChain = 0;
@@ -440,7 +463,8 @@ void UpdateSwing(Player* p, bool attackHeld, bool attackPressed) {
         speed *= sStyle == 1 ? 1.5f : 0.75f;
     }
     sSwingFrame += speed;
-    if (sSwingFrame < (float)(sSwing->frames - 1)) {
+    // A parry is over in two frames, so its last one is held long enough to be seen.
+    if (sSwingFrame < (float)(sSwing->frames - 1) + (sPhase == PARRY ? 5.0f : 0.0f)) {
         return;
     }
     if (sPhase == WINDUP || sPhase == LINK) {
@@ -472,6 +496,47 @@ void StopSwing(Player* p) {
 
 float BodyScale() {
     return LINK_IS_ADULT ? kUnit : kUnit * 0.8f; // child speed; matches his shorter legs without crawling
+}
+
+bool CameraLine(Vec3f from, Vec3f to, Vec3f* out);
+
+// The thrown blade flies to where the camera points, waits there while the button is held, then comes home.
+void UpdateThrow(Player* p, bool held) {
+    if (sThrow == HELD) {
+        return;
+    }
+    const float k = LINK_IS_ADULT ? kUnit : kUnit * 0.68f;
+    const float step = 1000.0f * kUnit * kTick;
+    sThrowSpin += 1200.0f * kTick;
+    sThrowTicks++;
+    Vec3f goal = sHandPos;
+    if (sThrow == AWAY) {
+        const float yaw = sYaw * (3.14159265f / 180.0f), pitch = sFixed ? 0.0f : sPitch * (3.14159265f / 180.0f);
+        const Vec3f eye = { p->actor.world.pos.x, p->actor.world.pos.y + 45.0f * k, p->actor.world.pos.z };
+        const float reach = 400.0f * kUnit;
+        goal = { eye.x + sinf(yaw) * cosf(pitch) * reach, eye.y - sinf(pitch) * reach, eye.z + cosf(yaw) * cosf(pitch) * reach };
+    }
+    const Vec3f d = { goal.x - sThrowPos.x, goal.y - sThrowPos.y, goal.z - sThrowPos.z };
+    const float dist = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (sThrow == COMING && dist <= step) {
+        sThrow = HELD;
+        return;
+    }
+    const float t = dist > 0.0f ? std::min(1.0f, step / dist) : 0.0f;
+    const Vec3f next = { sThrowPos.x + d.x * t, sThrowPos.y + d.y * t, sThrowPos.z + d.z * t };
+    if (sThrow == AWAY) {
+        Vec3f stop;
+        const bool wall = CameraLine(sThrowPos, next, &stop);
+        sThrowPos = stop;
+        if (wall || (sThrowTicks >= 5 && !held) || sThrowTicks > 100) {
+            sThrow = COMING;
+        }
+    } else {
+        sThrowPos = next; // passes through things on the way back so it can never get stuck
+    }
+    if (sThrowTicks % 6 == 0) {
+        p->meleeWeaponInfo[1].active = 0; // lets it hit again if it lingers on something
+    }
 }
 
 // Speed builds and bleeds off the way it does in Jedi Academy, in small steps because the game only ticks 20 times a second.
@@ -522,11 +587,20 @@ void Capture(bool on) {
 
 // Runs before the game reads its buttons, so Space jumps instead of pausing and C crouches instead of drawing a sword.
 void FilterInput() {
-    Capture(sControl && sActive && gPlayState != nullptr && gPlayState->pauseCtx.state == 0 && !MenuOpen());
-    if (gPlayState == nullptr || !sControl || !sActive || gPlayState->pauseCtx.state != 0) {
+    Capture(sControl && sActive && !sFixed && gPlayState != nullptr && gPlayState->pauseCtx.state == 0 && !MenuOpen());
+    if (gPlayState == nullptr || !sActive) {
         return;
     }
     const bool pause = KeyPressed(8, ImGui::IsKeyDown(ImGuiKey_Tab) || ImGui::IsKeyDown(ImGuiKey_M));
+    if (gPlayState->pauseCtx.state != 0) {
+        if (pause) { // the key that opened the menu closes it too
+            gPlayState->state.input[0].press.button |= BTN_START;
+        }
+        return;
+    }
+    if (!sControl) {
+        return;
+    }
     const bool use = Down(ImGuiKey_R) || Down(ImGuiKey_Enter);
     const bool usePressed = KeyPressed(9, use);
     Input* in = &gPlayState->state.input[0];
@@ -547,11 +621,11 @@ void FilterInput() {
 void Move(Player* p) {
     const float k = BodyScale();
     s32 mx = 0, my = 0;
-    if (!MenuOpen()) {
+    if (!MenuOpen() && !sFixed) {
         Mouse_GetDelta(&mx, &my);
     }
     sYaw -= (float)mx * 5.0f * 0.022f;
-    sPitch = std::clamp(sPitch + (float)my * 5.0f * 0.022f, -89.0f, 89.0f);
+    sPitch = std::clamp(sPitch + (float)my * 5.0f * 0.022f, -55.0f, 75.0f); // steeper angles put the camera under his feet
 
     sMoveF = (float)(Down(ImGuiKey_W) || Down(ImGuiKey_UpArrow)) - (float)(Down(ImGuiKey_S) || Down(ImGuiKey_DownArrow));
     sMoveR = (float)(Down(ImGuiKey_D) || Down(ImGuiKey_Period)) - (float)(Down(ImGuiKey_A) || Down(ImGuiKey_Comma));
@@ -559,7 +633,11 @@ void Move(Player* p) {
     sCrouch = Down(ImGuiKey_C) && !sAir;
 
     const bool ground = (p->actor.bgCheckFlags & 1) != 0;
-    const float yaw = sYaw * (3.14159265f / 180.0f);
+    float yaw = sYaw * (3.14159265f / 180.0f);
+    if (sFixed) { // directions follow the picture on screen instead
+        const View& v = gPlayState->view;
+        yaw = atan2f(v.lookAt.x - v.eye.x, v.lookAt.z - v.eye.z);
+    }
     float wx = sinf(yaw) * sMoveF - cosf(yaw) * sMoveR, wz = cosf(yaw) * sMoveF + sinf(yaw) * sMoveR;
     const float len = sqrtf(wx * wx + wz * wz);
     float wish = 0.0f;
@@ -597,10 +675,15 @@ void Move(Player* p) {
             sAirClip = "BOTH_INAIR1";
             sJumpHeld = false;
         } else if (jump && sJumpHeld && p->actor.velocity.y > 0.0f) {
-            // Holding jump rides the Force upward, easing off toward the highest level's limit.
+            // Holding jump rides the Force upward at a steady climb. Letting go leaves only an ordinary jump's push.
+            static const float kHeights[] = { 32.0f, 96.0f, 192.0f, 384.0f }, kStrengths[] = { 225.0f, 420.0f, 590.0f, 840.0f };
+            const int level = std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3);
             const float height = (p->actor.world.pos.y - sJumpStartY) / k;
-            if (height > 20.0f && height < 384.0f) {
-                p->actor.velocity.y = std::max(p->actor.velocity.y, (384.0f - height) / 384.0f * 840.0f * k / 30.0f);
+            if (level > 0 && height < kHeights[level]) {
+                const float left = (kHeights[level] - height) / kHeights[level];
+                p->actor.velocity.y = (left * kStrengths[level] / 10.0f + 225.0f) * k / 30.0f;
+            } else if (level > 0) {
+                p->actor.velocity.y = 0.0f; // as high as this level goes
             }
         }
         p->actor.gravity = -800.0f * k * kTick / 30.0f;
@@ -614,15 +697,81 @@ void Move(Player* p) {
     if (p->linearVelocity > 0.01f) {
         p->yaw = Math_Atan2S(sVelZ, sVelX);
     }
+    if (sFixed && len > 0.0f && !Swinging()) { // no mouse here, so he turns to where he is walking
+        float turn = atan2f(wx, wz) * (180.0f / 3.14159265f) - sYaw;
+        turn -= 360.0f * floorf((turn + 180.0f) / 360.0f);
+        sYaw += turn * 0.5f;
+    }
     p->actor.shape.rot.y = ToBinang(sYaw);
     p->stateFlags2 |= PLAYER_STATE2_DISABLE_ROTATION_ALWAYS;
 
     const bool mouse = !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool held = mouse || Down(ImGuiKey_LeftCtrl) || Down(ImGuiKey_RightCtrl);
-    UpdateSwing(p, held, KeyPressed(10, held));
-    if (KeyPressed(11, Down(ImGuiKey_L) || ImGui::IsMouseDown(ImGuiMouseButton_Middle)) && sType == SINGLE) {
-        sStyle = sStyle % 3 + 1;
+    const bool alt = (!MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Right)) || Down(ImGuiKey_LeftAlt) ||
+                     Down(ImGuiKey_RightAlt);
+    const bool altPressed = KeyPressed(12, alt);
+    if (sType == STAFF && altPressed && !Swinging() && !sAir) {
+        SetPhase(KICK, Find(sMoveR > 0   ? "BOTH_A7_KICK_R"
+                            : sMoveR < 0 ? "BOTH_A7_KICK_L"
+                            : sMoveF < 0 ? "BOTH_A7_KICK_B"
+                                         : "BOTH_A7_KICK_F"));
+        p->meleeWeaponInfo[1].active = p->meleeWeaponInfo[2].active = 0;
+    } else if (sType != STAFF && altPressed && !Swinging() && sThrow == HELD && sExtend >= 1.0f) {
+        sThrow = AWAY;
+        sThrowPos = sHandPos;
+        sThrowTicks = 0;
+        p->meleeWeaponInfo[1].active = 0;
     }
+    UpdateThrow(p, alt);
+    UpdateSwing(p, held, KeyPressed(10, held));
+    if (KeyPressed(11, Down(ImGuiKey_L) || ImGui::IsMouseDown(ImGuiMouseButton_Middle))) {
+        static const char* const kNames[] = { "", "Fast (light)", "Medium", "Strong (heavy)" };
+        if (sType == SINGLE) {
+            sStyle = sStyle % 3 + 1;
+        }
+        Notification::Emit({ .prefix = "Saber style:",
+                             .message = sType == SINGLE ? kNames[sStyle] : sType == DUAL ? "Dual" : "Staff",
+                             .remainingTime = 5.5f,
+                             .mute = true });
+    }
+}
+
+// Scenes drawn on a painted backdrop, and a few spots built around one camera angle, keep the game's own view.
+bool FixedCamera() {
+    const Room& room = gPlayState->roomCtx.curRoom;
+    if (room.meshHeader != nullptr && room.meshHeader->base.type == 1) {
+        return true;
+    }
+    if (gPlayState->skyboxCtx.unk_140 != 0) { // the picture is wrapped around one exact spot
+        return true;
+    }
+    if (gPlayState->activeCamera != CAM_ID_MAIN) {
+        return true;
+    }
+    switch (gPlayState->cameraPtrs[CAM_ID_MAIN]->setting) {
+        case CAM_SET_PREREND_FIXED:
+        case CAM_SET_PREREND_PIVOT:
+        case CAM_SET_PREREND_SIDE_SCROLL:
+        case CAM_SET_MARKET_BALCONY:
+        case CAM_SET_CHU_BOWLING:
+        case CAM_SET_PIVOT_SHOP_BROWSING:
+        case CAM_SET_PIVOT_CRAWLSPACE:
+        case CAM_SET_CRAWLSPACE:
+        case CAM_SET_PIVOT_FROM_SIDE:
+        case CAM_SET_PIVOT_IN_FRONT:
+        case CAM_SET_PIVOT_CORNER:
+        case CAM_SET_FIRE_BIRDS_EYE:
+        case CAM_SET_MEADOW_BIRDS_EYE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void Leave(Player* p) {
+    StopSwing(p);
+    sThrow = HELD;
+    sControl = sCamValid = false;
 }
 
 void ActionHook(Player* p, Input* input, bool* should) {
@@ -632,10 +781,16 @@ void ActionHook(Player* p, Input* input, bool* should) {
     const bool want = WantControl(p);
     if (!want) {
         if (sControl) {
-            StopSwing(p);
+            Leave(p);
         }
-        sControl = false;
         return;
+    }
+    const bool fixedCam = FixedCamera();
+    if (sFixed != fixedCam) {
+        sFixed = fixedCam;
+        sCamValid = false;
+        sPitch = 0.0f;
+        sYaw = (float)p->actor.shape.rot.y * (360.0f / 65536.0f);
     }
     const bool ground = (p->actor.bgCheckFlags & 1) != 0;
     if (!sControl) {
@@ -685,7 +840,7 @@ void PickLegs(Player* p) {
         return;
     }
     const float speed = sControl ? p->linearVelocity * 30.0f / BodyScale() : fabsf(p->linearVelocity) * 30.0f / kUnit;
-    const bool back = sControl ? sMoveF < 0 : ABS((s16)(p->yaw - p->actor.shape.rot.y)) > 0x5000;
+    const bool back = sControl ? sMoveF < 0 && !sFixed : ABS((s16)(p->yaw - p->actor.shape.rot.y)) > 0x5000;
     const Clip* clip;
     float natural = 0.0f; // speed at which the clip plays at its own rate
     if (sLand > 0 && speed < 20.0f) {
@@ -722,10 +877,16 @@ void PickTorso(Player* p) {
     if (sControl && sPhase != READY && sSwing != nullptr) {
         Play(sTorso, sSwing, sSwingFrame);
         Finish(sTorso, false);
-        if (speed < 10.0f && !sAir && !sCrouch) { // standing still, the whole body swings
+        if ((speed < 10.0f || sPhase == KICK) && !sAir && !sCrouch) { // standing still, the whole body swings
             Play(sLegs, sSwing, sSwingFrame);
             Finish(sLegs, false);
         }
+        return;
+    }
+    if (sControl && sThrow != HELD) { // arm out, guiding it
+        const Clip* pull = Find("BOTH_SABERPULL");
+        Play(sTorso, pull, sTorso.clip == pull ? std::min(sTorso.frame + 1.0f, 6.0f) : 0.0f);
+        Finish(sTorso, false);
         return;
     }
     // Walking with one blade and crouching keep the upper body in its stance; everything else moves as a whole.
@@ -754,14 +915,14 @@ void Update() {
             sItemGrace = 20;
             sLegs.valid = sTorso.valid = false;
         } else {
-            StopSwing(p);
-            sControl = false;
+            Leave(p);
         }
     }
     if (sActive && nextType) {
         sType = (sType + 1) % BLADE_TYPE_MAX;
         sExtend = 0.0f;
         StopSwing(p);
+        sThrow = HELD;
     }
     if (sActive && nextColor) {
         sColor = (sColor + 1) % 6;
@@ -770,8 +931,8 @@ void Update() {
     if (sItemGrace > 0) {
         sItemGrace--;
     } else if (sActive && p->heldItemAction != PLAYER_IA_NONE) {
-        sActive = sControl = false;
-        StopSwing(p);
+        sActive = false;
+        Leave(p);
     }
     Math_StepToF(&sExtend, (sActive && !Busy(p)) ? 1.0f : 0.0f, 0.2f);
     if (!sActive || (!sControl && !CanPose(p))) {
@@ -786,7 +947,7 @@ void Update() {
     sPose = sLegs.out;
     std::copy(sTorso.out.rot + kUpper, sTorso.out.rot + kLimbs, sPose.rot + kUpper);
     std::copy(sTorso.out.blade, sTorso.out.blade + 2, sPose.blade);
-    if (sControl && !sAir && sMoveR != 0) {
+    if (sControl && !sFixed && !sAir && sMoveR != 0) {
         // Strafing turns the hips toward the way he is going while his chest stays facing forward.
         const float turn = (sMoveF == 0 ? 45.0f : 22.0f) * (sMoveR < 0 ? 1.0f : -1.0f) * (sMoveF < 0 ? -1.0f : 1.0f);
         const float half = turn * (3.14159265f / 360.0f);
@@ -824,7 +985,7 @@ void MoveCamera(Player* p) {
         sCamTarget = Lerp(sCamTarget, target, 0.5f);
     }
     CameraLine(head, sCamTarget, &sCamTarget);
-    const float range = 80.0f * k;
+    const float range = 80.0f * k * CVarGetFloat(CVAR_ENHANCEMENT("JediMode.CameraDistance"), 1.25f);
     const Vec3f eye = { target.x - fwd.x * range, target.y - fwd.y * range, target.z - fwd.z * range };
     const float tilt = fabsf(sPitch) / 115.0f;
     sCamEye = sCamValid ? Lerp(sCamEye, eye, 0.3f + 0.7f * tilt * tilt) : eye;
@@ -833,14 +994,16 @@ void MoveCamera(Player* p) {
 }
 
 void SetCamera() {
-    if (gPlayState == nullptr || !sControl || !sCamValid || gPlayState->activeCamera != CAM_ID_MAIN) {
+    if (gPlayState == nullptr || !sControl || sFixed || !sCamValid ||
+        gPlayState->activeCamera != CAM_ID_MAIN) {
         return;
     }
     Vec3f up = { 0.0f, 1.0f, 0.0f };
-    Vec3f eye = sCamEye, at = sCamTarget;
-    if (Math_Vec3f_DistXYZ(&eye, &at) < 2.0f) {
-        return;
-    }
+    // Always look exactly where the mouse points. Aiming at the head instead would whip the view around whenever the
+    // lagging camera drifts past it, which happens when looking almost straight up or down.
+    const float yaw = sYaw * (3.14159265f / 180.0f), pitch = sPitch * (3.14159265f / 180.0f);
+    Vec3f eye = sCamEye;
+    Vec3f at = { eye.x + sinf(yaw) * cosf(pitch) * 80.0f, eye.y - sinf(pitch) * 80.0f, eye.z + cosf(yaw) * cosf(pitch) * 80.0f };
     func_800AA358(&gPlayState->view, &eye, &at, &up);
     gPlayState->view.fovy = 64.4f;
     // The rest of the game (sound, distance checks) asks the camera where it is.
@@ -950,7 +1113,7 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
     if (length < 1.0f) {
         return;
     }
-    if (sControl && sPhase == SWING) {
+    if (sControl && (slot == 0 && sThrow != HELD ? true : sPhase == SWING)) {
         b = { start + dir * length, 0, 0 };
         Matrix_MultVec3f(&b, &wb);
         HitWithBlade(play, p, slot, wa, wb);
@@ -971,42 +1134,12 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
     DrawStrip(play->state.gfxCtx, g, sTex["line_" + color], lx, lv, 2, 190.0f, e);
 }
 
-void Register() {
-    sLoaded = Load();
-    COND_HOOK(OnGameStateMainStart, sLoaded, FilterInput);
-    COND_VB_SHOULD(VB_EXECUTE_PLAYER_ACTION_FUNC, sLoaded, {
-        Player* p = va_arg(args, Player*);
-        Input* input = va_arg(args, Input*);
-        if (*should) {
-            ActionHook(p, input, should);
-        }
-    });
-    COND_HOOK(OnPlayerUpdate, sLoaded, [] {
-        Update();
-        if (sControl) {
-            MoveCamera(GET_PLAYER(gPlayState));
-        }
-    });
-    COND_HOOK(OnPlayDrawBegin, sLoaded, DrawBegin);
-    COND_HOOK(OnPlayDrawEnd, sLoaded, DrawEnd);
-}
-
-RegisterShipInitFunc sInit(Register);
 } // namespace
 
 // Outside the namespace because OPEN_DISPS declares game functions where it is used.
-static void DrawSaber(PlayState* play, Player* p, const char* hiltName, int hand) {
+static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, int hand) {
     const Hilt& h = sHilts[hiltName];
-    const float k = LINK_IS_ADULT ? 1.0f : kChildScale;
     OPEN_DISPS(play->state.gfxCtx);
-    Matrix_Push();
-    Matrix_Translate(0.0f, LINK_IS_ADULT ? 300.0f : 200.0f, 0.0f, MTXMODE_APPLY);
-    if (sPoseValid) {
-        const Vec3s a = ToEuler(sPose.blade[hand]);
-        Matrix_RotateZYX(a.x, a.y, a.z, MTXMODE_APPLY);
-    }
-    Matrix_Scale(k, k, k, MTXMODE_APPLY);
-
     Gfx_SetupDL_25Xlu(play->state.gfxCtx);
     Gfx* g = POLY_XLU_DISP;
     gSPMatrix(g++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
@@ -1028,8 +1161,154 @@ static void DrawSaber(PlayState* play, Player* p, const char* hiltName, int hand
     gDPPipeSync(g++);
     POLY_XLU_DISP = g;
     Gfx_SetupDL_25Xlu(play->state.gfxCtx);
-    Matrix_Pop();
     CLOSE_DISPS(play->state.gfxCtx);
+}
+
+// Link's head is far bigger than the one these moves were made for. When a blade would cut through it, the blade is
+// tipped just far enough to slide past.
+static void ClearHead(const char* hiltName) {
+    if (!sHeadKnown) {
+        return;
+    }
+    const Hilt& h = sHilts[hiltName];
+    const float radius = LINK_IS_ADULT ? 6.5f : 7.5f;
+    Vec3f zero = { 0, 0, 0 }, ahead = { 1000.0f, 0, 0 }, o, a;
+    Matrix_MultVec3f(&zero, &o);
+    Matrix_MultVec3f(&ahead, &a);
+    Vec3f d = { a.x - o.x, a.y - o.y, a.z - o.z };
+    const float scale = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (scale < 0.001f) {
+        return;
+    }
+    d = { d.x / scale, d.y / scale, d.z / scale };
+    const Vec3f c = { sHeadCenter.x - o.x, sHeadCenter.y - o.y, sHeadCenter.z - o.z };
+    const float along = c.x * d.x + c.y * d.y + c.z * d.z, dist = sqrtf(c.x * c.x + c.y * c.y + c.z * c.z);
+    const float reach = (h.length + fabsf(h.blade1)) * scale / 1000.0f + radius;
+    if (dist < 0.1f || fabsf(along) > reach || (along < 0.0f && h.blade2 == 0.0f)) {
+        return;
+    }
+    const float sign = along < 0.0f ? -1.0f : 1.0f; // the staff can catch it with its other end
+    const float now = acosf(std::clamp(sign * along / dist, -1.0f, 1.0f)), need = asinf(std::min(1.0f, radius / dist));
+    Vec3f axis = { sign * (c.y * d.z - c.z * d.y), sign * (c.z * d.x - c.x * d.z), sign * (c.x * d.y - c.y * d.x) };
+    const float n = sqrtf(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+    if (now >= need || n < 0.001f) {
+        return;
+    }
+    // Same axis, seen from the hand's own space.
+    MtxF m;
+    Matrix_Get(&m);
+    Vec3f local = { m.xx * axis.x + m.yx * axis.y + m.zx * axis.z, m.xy * axis.x + m.yy * axis.y + m.zy * axis.z,
+                    m.xz * axis.x + m.yz * axis.y + m.zz * axis.z };
+    const float ln = sqrtf(local.x * local.x + local.y * local.y + local.z * local.z);
+    if (ln < 1e-9f) {
+        return;
+    }
+    local = { local.x / ln, local.y / ln, local.z / ln };
+    Matrix_RotateAxis(need - now, &local, MTXMODE_APPLY);
+}
+
+// Outside the namespace because OPEN_DISPS declares game functions where it is used.
+static void DrawSaber(PlayState* play, Player* p, const char* hiltName, int hand) {
+    const float k = LINK_IS_ADULT ? 1.0f : kChildScale;
+    Matrix_Push();
+    if (hand == 0 && sThrow != HELD) {
+        Matrix_Translate(sThrowPos.x, sThrowPos.y, sThrowPos.z, MTXMODE_NEW);
+        Matrix_RotateY(sThrowSpin * (3.14159265f / 180.0f), MTXMODE_APPLY);
+        Matrix_Scale(0.01f * k, 0.01f * k, 0.01f * k, MTXMODE_APPLY);
+    } else {
+        Matrix_Translate(0.0f, LINK_IS_ADULT ? 300.0f : 200.0f, 0.0f, MTXMODE_APPLY);
+        if (sPoseValid) {
+            const Vec3s a = ToEuler(sPose.blade[hand]);
+            Matrix_RotateZYX(a.x, a.y, a.z, MTXMODE_APPLY);
+        }
+        ClearHead(hiltName);
+        Matrix_Scale(k, k, k, MTXMODE_APPLY);
+    }
+    DrawHiltAndBlades(play, p, hiltName, hand);
+    Matrix_Pop();
+}
+
+// Facing an attack without swinging is enough to turn it aside, as long as the blade is in hand.
+static bool CanBlock(Player* p) {
+    return sControl && !Swinging() && sThrow == HELD && sExtend >= 1.0f && p->invincibilityTimer == 0;
+}
+
+static void PlaceGuard(PlayState* play, Player* p) {
+    if (!CanBlock(p)) {
+        return;
+    }
+    const float k = LINK_IS_ADULT ? 1.0f : 0.7f, yaw = sYaw * (3.14159265f / 180.0f);
+    const float s = sinf(yaw), c = cosf(yaw), wide = 26.0f * k, out = 34.0f * k; // clear of his body, or shots shatter on him
+    const Vec3f o = { p->actor.world.pos.x + s * out, p->actor.world.pos.y, p->actor.world.pos.z + c * out };
+    Vec3f q[4] = { { o.x + c * wide, o.y + 62.0f * k, o.z - s * wide },
+                   { o.x - c * wide, o.y + 62.0f * k, o.z + s * wide },
+                   { o.x + c * wide, o.y - 2.0f, o.z - s * wide },
+                   { o.x - c * wide, o.y - 2.0f, o.z + s * wide } };
+    p->shieldQuad.base.colType = COLTYPE_METAL;
+    Collider_SetQuadVertices(&p->shieldQuad, &q[0], &q[1], &q[2], &q[3]);
+    CollisionCheck_SetAC(play, &play->colChkCtx, &p->shieldQuad.base);
+    CollisionCheck_SetAT(play, &play->colChkCtx, &p->shieldQuad.base);
+}
+
+// Runs before Link's own update, which would otherwise answer a blocked hit with his big shield stagger.
+static void TakeGuardHits(Player* p) {
+    if (!sControl) {
+        return;
+    }
+    bool blocked = p->shieldQuad.base.acFlags & AC_BOUNCED;
+    // Claws and blades often reach around the guard, so any hit coming from the front is turned aside as well.
+    Actor* from = p->cylinder.base.ac;
+    if (!blocked && (p->cylinder.base.acFlags & AC_HIT) && from != nullptr && from->category != ACTORCAT_EXPLOSIVE &&
+        CanBlock(p)) {
+        const s16 off = Math_Vec3f_Yaw(&p->actor.world.pos, &from->world.pos) - ToBinang(sYaw);
+        if (std::abs((int)off) < 0x3800) {
+            blocked = true;
+            if (p->cylinder.info.acHit != nullptr) {
+                p->cylinder.info.acHit->atFlags |= AT_BOUNCED;
+            }
+        }
+    }
+    if (!blocked) {
+        return;
+    }
+    p->shieldQuad.base.acFlags &= ~AC_BOUNCED;
+    p->cylinder.base.acFlags &= ~AC_HIT;
+    p->actor.colChkInfo.damage = 0;
+    static const char* const kSides[] = { "T_", "TR", "TL", "BR", "BL" };
+    const std::string g = std::to_string(StyleGroup() >= 6 ? StyleGroup() : 1);
+    SetPhase(PARRY, Find("BOTH_P" + g + "_S" + g + "_" + kSides[(int)(Rand_ZeroOne() * 4.99f)]));
+}
+
+// Rocks and nuts only bounce back off a wooden shield, so for the moment they check, a guarding blade counts as one.
+static s8 sRealShield = -1;
+static void BeforeActor(void* ref, bool* should) {
+    Actor* actor = (Actor*)ref;
+    if (gPlayState == nullptr || !sControl) {
+        return;
+    }
+    Player* p = GET_PLAYER(gPlayState);
+    if (actor == &p->actor) {
+        TakeGuardHits(p);
+    } else if (actor->id == ACTOR_EN_NUTSBALL || actor->id == ACTOR_EN_OKUTA) {
+        sRealShield = p->currentShield;
+        p->currentShield = PLAYER_SHIELD_DEKU;
+        // Its new heading is read from here. The shield drawn on his back writes to it too, so set it at the last moment.
+        Matrix_Push();
+        Matrix_RotateY((sYaw + 180.0f) * (3.14159265f / 180.0f), MTXMODE_NEW);
+        Matrix_Get(&p->shieldMf);
+        Matrix_Pop();
+    }
+}
+
+static void AfterActor(void* ref) {
+    if (sRealShield >= 0 && gPlayState != nullptr) {
+        GET_PLAYER(gPlayState)->currentShield = sRealShield;
+        sRealShield = -1;
+    }
+}
+
+extern "C" s32 JediMode_OwnsTabKey(void) {
+    return sActive && gPlayState != nullptr;
 }
 
 extern "C" s32 JediMode_IsPosing(Player* player) {
@@ -1041,9 +1320,55 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
     if (!sSwapped || player != GET_PLAYER(play) || player->actor.scale.y < 0.0f) {
         return;
     }
+    if (limbIndex == PLAYER_LIMB_ROOT) {
+        sHeadKnown = false;
+    } else if (limbIndex == PLAYER_LIMB_HEAD) {
+        Vec3f middle = LINK_IS_ADULT ? Vec3f{ 150.0f, -330.0f, 0.0f } : Vec3f{ 150.0f, -420.0f, 0.0f };
+        Matrix_MultVec3f(&middle, &sHeadCenter);
+        sHeadKnown = true;
+    } else if ((limbIndex == PLAYER_LIMB_R_FOOT || limbIndex == PLAYER_LIMB_L_FOOT) && sControl && sPhase == KICK &&
+               sSwingFrame > 3.0f && sSwingFrame < 10.0f) {
+        Vec3f zero = { 0, 0, 0 }, toe = { 700.0f, 0, 0 }, tip;
+        Matrix_MultVec3f(&toe, &tip);
+        const Vec3f hip = { player->actor.world.pos.x, player->actor.world.pos.y + 30.0f, player->actor.world.pos.z };
+        HitWithBlade(play, player, limbIndex == PLAYER_LIMB_R_FOOT ? 0 : 1, hip, tip);
+    }
     if (limbIndex == PLAYER_LIMB_R_HAND) {
+        Vec3f grip = { 0.0f, 300.0f, 0.0f };
+        Matrix_MultVec3f(&grip, &sHandPos);
+        PlaceGuard(play, player);
         DrawSaber(play, player, sType == STAFF ? "saber_dual_1" : "saber_1", 0);
     } else if (limbIndex == PLAYER_LIMB_L_HAND && sType == DUAL) {
         DrawSaber(play, player, "saber_1", 1);
     }
 }
+
+static void Register() {
+    sLoaded = Load();
+    COND_HOOK(OnGameStateMainStart, sLoaded, FilterInput);
+    COND_HOOK(ShouldActorUpdate, sLoaded, BeforeActor);
+    COND_HOOK(OnActorUpdate, sLoaded, AfterActor);
+    COND_HOOK(OnSceneInit, sLoaded, [](int16_t) {
+        sControl = sCamValid = sFixed = false;
+        sThrow = HELD;
+        sPhase = READY;
+        sSwing = nullptr;
+    });
+    COND_VB_SHOULD(VB_EXECUTE_PLAYER_ACTION_FUNC, sLoaded, {
+        Player* p = va_arg(args, Player*);
+        Input* input = va_arg(args, Input*);
+        if (*should) {
+            ActionHook(p, input, should);
+        }
+    });
+    COND_HOOK(OnPlayerUpdate, sLoaded, [] {
+        Update();
+        if (sControl && !sFixed) {
+            MoveCamera(GET_PLAYER(gPlayState));
+        }
+    });
+    COND_HOOK(OnPlayDrawBegin, sLoaded, DrawBegin);
+    COND_HOOK(OnPlayDrawEnd, sLoaded, DrawEnd);
+}
+
+static RegisterShipInitFunc sInit(Register);
