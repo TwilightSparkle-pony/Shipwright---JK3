@@ -5443,6 +5443,16 @@ void Interface_Draw(PlayState* play) {
 
         Gfx_SetupDL_39Overlay(play->state.gfxCtx);
 
+        // The B button only shows in Jedi Mode when it does something: a label, or an item lent to it.
+        const u8 bItem = gSaveContext.equips.buttonItems[0];
+        const bool hideB = JediMode_IsActive() && (pauseCtx->state == 0) && !interfaceCtx->unk_1FA &&
+                           ((bItem == ITEM_NONE) || (bItem == ITEM_SWORD_KNIFE) ||
+                            ((bItem >= ITEM_SWORD_KOKIRI) && (bItem <= ITEM_SWORD_BGS)));
+        const u16 bAlpha = interfaceCtx->bAlpha;
+        if (hideB) {
+            interfaceCtx->bAlpha = 0;
+        }
+
         if (fullUi) {
             Interface_DrawItemButtons(play);
         }
@@ -5471,6 +5481,7 @@ void Interface_Draw(PlayState* play) {
                     Interface_DrawAmmoCount(play, 0, interfaceCtx->bAlpha);
                 }
             }
+            interfaceCtx->bAlpha = bAlpha;
         } else {
             // B Button Do Action Label
             s16 PosX_adjust;

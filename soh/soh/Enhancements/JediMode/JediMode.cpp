@@ -153,6 +153,7 @@ bool sWalk = false, sCrouch = false, sAir = false, sJumpHeld = false;
 float sJumpStartY = 0.0f;
 int sLand = 0;
 const char* sAirClip = "BOTH_JUMP1";
+const char* sAirHold = "BOTH_INAIR1"; // what he settles into until he lands
 const char* sLandClip = "BOTH_LAND1";
 int sAirTicks = 0;
 float sFallSpeed = 0.0f;
@@ -168,6 +169,11 @@ std::string sActName;
 const Clip* sActClip = nullptr;
 float sActFrame = 0.0f, sActYaw = 0.0f;
 float sActF = 0.0f, sActR = 0.0f;
+
+// Left alone for a while, he shifts about.
+const Clip* sIdleClip = nullptr;
+float sIdleFrame = 0.0f;
+int sIdleTicks = 0;
 
 bool sCamValid = false;
 Vec3f sCamTarget, sCamEye;
@@ -336,7 +342,7 @@ bool Load() {
     for (u32 n = u(); ok && n > 0; n--) {
         const std::string id = name();
         const u32 w = u(), h = u(), off = u();
-        if (w <= 64 && h <= 64 && fits(off, w * h * 4)) {
+        if (w <= 256 && h <= 256 && fits(off, w * h * 4)) {
             sTex[id] = { (int)w, (int)h, &sPak[off] };
         }
     }
@@ -642,13 +648,23 @@ void FilterInput() {
         if (pause) { // the key that opened the menu closes it too
             in->press.button |= BTN_START;
         }
+        // Use picks things in the menu as well.
+        in->cur.button &= Down(ImGuiKey_E) ? ~BTN_L : ~0;
+        in->press.button &= Down(ImGuiKey_E) ? ~BTN_L : ~0;
+        if (KeyPressed(16, Down(ImGuiKey_E) || Down(ImGuiKey_Enter))) {
+            in->press.button |= BTN_A;
+        }
         return;
     }
     if (gPlayState->msgCtx.msgMode != MSGMODE_NONE) { // reading, or playing the ocarina, where every button is a note
         const u8 mode = gPlayState->msgCtx.msgMode;
         const bool ocarina = mode >= MSGMODE_OCARINA_STARTING && mode < MSGMODE_TEXT_AWAIT_NEXT;
         if (KeyPressed(16, Down(ImGuiKey_E) || Down(ImGuiKey_Enter)) && !ocarina) {
-            in->press.button |= BTN_A;
+            // While the words are still appearing it hurries them along; after that it answers. Shopkeepers would take the
+            // hurry button as walking away.
+            const Actor* speaker = gPlayState->msgCtx.talkActor;
+            const bool shop = speaker != nullptr && speaker->id == ACTOR_EN_OSSAN;
+            in->press.button |= mode <= MSGMODE_TEXT_DISPLAYING && !shop ? BTN_B : BTN_A;
         }
         if (KeyPressed(21, Down(ImGuiKey_1))) {
             in->press.button |= BTN_B;
@@ -774,6 +790,7 @@ void Launch(Player* p, float up) {
         func_80838940(p, nullptr, v, gPlayState, NA_SE_VO_LI_SWORD_N);
     }
     p->actor.velocity.y = v;
+    sAirHold = "BOTH_INAIR1";
     sAir = true;
     sAirTicks = 0;
     sFlipped = sForced = sSlowFall = false;
@@ -1192,7 +1209,11 @@ void Move(Player* p) {
 
     if (sAct != NO_ACT) {
         sActFrame += sActClip->fps / 20.0f;
-        if (Left() <= 0.0f) {
+        // A flip that is over keeps its last pose until he lands. Other moves that end in the air settle into a hanging one.
+        const bool flip = sAct == FLIP && sAir && sActName.rfind("BOTH_FLIP_", 0) == 0;
+        if (Left() <= 0.0f && !flip) {
+            sAirHold = sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ? "BOTH_FORCEINAIR1" : "BOTH_INAIR1";
+            sAirClip = sAirHold;
             EndAct();
         }
     }
@@ -1205,9 +1226,23 @@ void Move(Player* p) {
     sSwim = depth > 31.0f && p->currentBoots != PLAYER_BOOTS_IRON && !sLeaving;
 
     float yaw = sYaw * (3.14159265f / 180.0f);
-    if (sFixed) { // directions follow the picture on screen instead
+    const bool byScreen = sFixed && (sMoveF != 0 || sMoveR != 0);
+    if (byScreen) {
+        // The keys follow the picture on screen instead. He turns to face that way, so to him it is forward: a roll or a
+        // jump goes where he is heading. While he is locked on or swinging he keeps his facing, and the keys are read from it.
         const View& v = gPlayState->view;
-        yaw = atan2f(v.lookAt.x - v.eye.x, v.lookAt.z - v.eye.z);
+        yaw = atan2f(v.lookAt.x - v.eye.x, v.lookAt.z - v.eye.z) + atan2f(-sMoveR, sMoveF);
+        float turn = yaw * (180.0f / 3.14159265f) - sYaw;
+        turn -= 360.0f * floorf((turn + 180.0f) / 360.0f);
+        if (target == nullptr && !Swinging() && !turned) {
+            sYaw += turn * (jumpPressed || altPressed || (crouch && !sCrouch) ? 1.0f : 0.5f);
+            sMoveF = 1.0f;
+            sMoveR = 0.0f;
+        } else {
+            const float c = cosf(turn * (3.14159265f / 180.0f)), n = sinf(turn * (3.14159265f / 180.0f));
+            sMoveF = c > 0.38f ? 1.0f : c < -0.38f ? -1.0f : 0.0f;
+            sMoveR = n > 0.38f ? -1.0f : n < -0.38f ? 1.0f : 0.0f;
+        }
     }
 
     if (sSwim) {
@@ -1229,6 +1264,10 @@ void Move(Player* p) {
             sVelZ = fwd.z * 200.0f;
             sLeaving = true;
         } else {
+            if (byScreen) {
+                sMoveF = 1.0f;
+                sMoveR = 0.0f;
+            }
             Swim(p, depth, yaw, sFixed ? 0.0f : sPitch * (3.14159265f / 180.0f), jump, crouch);
         }
     } else {
@@ -1278,7 +1317,7 @@ void Move(Player* p) {
             sAir = true;
             sAirTicks = 6;
             sJumpStartY = p->actor.world.pos.y;
-            sAirClip = "BOTH_INAIR1";
+            sAirClip = sAirHold = "BOTH_INAIR1";
             sJumpHeld = jump;
             sJumped = false;
             sSlowFall = sForced = sFlipped = false;
@@ -1322,8 +1361,11 @@ void Move(Player* p) {
         }
         if (!FollowWall(p, jumpPressed)) {
             Steer(p, f, r, wish, ground);
-            if (sAct == ROLL || sAct == ATTACK) { // these go by his facing, not the picture's
-                yaw = sFixed ? sYaw * (3.14159265f / 180.0f) : yaw;
+            if (sFixed && (sAct == ROLL || sAct == ATTACK)) { // these go by his facing, not the picture's
+                yaw = sYaw * (3.14159265f / 180.0f);
+            } else if (byScreen && (f != 0 || r != 0)) {
+                f = 1.0f;
+                r = 0.0f;
             }
             float wx = sinf(yaw) * f - cosf(yaw) * r, wz = cosf(yaw) * f + sinf(yaw) * r;
             const float len = sqrtf(wx * wx + wz * wz);
@@ -1338,11 +1380,6 @@ void Move(Player* p) {
                 sVelX = sVelZ = 0.0f;
             }
             Accelerate(wx, wz, wish, ground && !sAir);
-            if (sFixed && len > 0.0f && !Swinging() && target == nullptr) { // no mouse here, so he turns to where he is walking
-                float turn = atan2f(wx, wz) * (180.0f / 3.14159265f) - sYaw;
-                turn -= 360.0f * floorf((turn + 180.0f) / 360.0f);
-                sYaw += turn * 0.5f;
-            }
         }
         if (sAir) {
             p->actor.gravity = -800.0f * (sAct == WALL_GRAB ? 0.0f : sSlowFall ? 0.5f : 1.0f) * k * kTick / 30.0f;
@@ -1363,7 +1400,8 @@ void Move(Player* p) {
     p->actor.shape.rot.y = ToBinang(sYaw);
     p->stateFlags2 |= PLAYER_STATE2_DISABLE_ROTATION_ALWAYS;
 
-    if (sType != STAFF && altPressed && !Swinging() && sAct == NO_ACT && sThrow == HELD && sExtend >= 1.0f) {
+    if (sType != STAFF && altPressed && !Swinging() && (sAct == NO_ACT || (sAct == FLIP && Left() <= 0.0f)) &&
+        sThrow == HELD && sExtend >= 1.0f) {
         sThrow = AWAY;
         sThrowPos = sHandPos;
         sThrowTicks = 0;
@@ -1371,7 +1409,27 @@ void Move(Player* p) {
     }
     UpdateThrow(p, alt);
     UpdateSwing(p, held && sExtend >= 1.0f, attackPressed && sExtend >= 1.0f);
+    // Five quiet seconds with no fight on, then he fidgets, if this stance has one.
+    const bool quiet = sMoveF == 0 && sMoveR == 0 && !jump && !crouch && !held && !alt && speed < 1.0f && ground && !sAir &&
+                       !sSwim && sAct == NO_ACT && sPhase == READY && sThrow == HELD && sLand == 0 && target == nullptr;
+    if (!quiet || NearestEnemy(p, 600.0f) != nullptr) {
+        sIdleTicks = 0;
+        sIdleClip = nullptr;
+    } else if (sIdleClip != nullptr) {
+        sIdleFrame += sIdleClip->fps / 20.0f;
+        if (sIdleFrame >= (float)sIdleClip->frames) {
+            sIdleClip = nullptr;
+            sIdleTicks = -(int)(Rand_ZeroOne() * 40.0f);
+        }
+    } else if (++sIdleTicks > 100) {
+        const std::string stance = Stance();
+        sIdleClip = stance == "BOTH_STAND1"   ? Find("BOTH_STAND1IDLE1")
+                    : stance == "BOTH_STAND2" ? Find(Rand_ZeroOne() < 0.5f ? "BOTH_STAND2IDLE1" : "BOTH_STAND2IDLE2")
+                                              : nullptr;
+        sIdleFrame = 0.0f;
+    }
     if (KeyPressed(11, !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Middle))) {
+        sIdleClip = nullptr;
         if (sType == SINGLE) {
             sStyle = sStyle % 3 + 1;
         }
@@ -1416,6 +1474,8 @@ void Leave(Player* p) {
     sSlowFall = sSwim = sLeaving = sRunning = false;
     sThrow = HELD;
     sControl = sCamValid = false;
+    sIdleClip = nullptr;
+    sIdleTicks = 0;
 }
 
 void ActionHook(Player* p, Input* input, bool* should) {
@@ -1479,9 +1539,11 @@ void ActionHook(Player* p, Input* input, bool* should) {
             return;
         }
     }
-    // Walking into a ladder or vines climbs it; holding Use also takes hold of blocks and enters crawlspaces.
-    if ((p->actor.bgCheckFlags & 0x200) && !sSwim && (sMoveF > 0 || (input->cur.button & BTN_A))) {
-        p->linearVelocity = std::max(p->linearVelocity, 1.0f);
+    // Holding Use takes hold of blocks and enters crawlspaces. Walking into a ladder or vines climbs it, if that is on; the
+    // game only starts a climb when he is moving.
+    const bool climb = CVarGetInteger(CVAR_ENHANCEMENT("JediMode.Climb"), 0) != 0, use = (input->cur.button & BTN_A) != 0;
+    if ((p->actor.bgCheckFlags & 0x200) && !sSwim && (use || (climb && sMoveF > 0))) {
+        p->linearVelocity = climb ? std::max(p->linearVelocity, 1.0f) : 0.0f;
         if (Player_ActionHandler_5(p, gPlayState)) {
             Leave(p);
             *should = false;
@@ -1499,6 +1561,11 @@ void PickLegs(Player* p) {
         Finish(sLegs, false);
         return;
     }
+    if (sControl && sIdleClip != nullptr) {
+        Play(sLegs, sIdleClip, sIdleFrame);
+        Finish(sLegs, false);
+        return;
+    }
     if (sControl && sSwim) {
         const Clip* swim = Find(sMoveF != 0 || sMoveR != 0 || Down(ImGuiKey_Space) ? "BOTH_SWIMFORWARD" : "BOTH_SWIM_IDLE1");
         Play(sLegs, swim, sLegs.clip == swim ? fmodf(sLegs.frame + swim->fps / 20.0f, (float)swim->frames) : 0.0f);
@@ -1513,13 +1580,13 @@ void PickLegs(Player* p) {
     }
     // A dip in the ground is not a fall yet, so his feet keep going.
     if (sControl && sAir && !(sAirTicks >= 6 && sAirTicks < 9 && strcmp(sAirClip, "BOTH_INAIR1") == 0)) {
-        const Clip* up = Find(sAirClip);
+        const Clip *up = Find(sAirClip), *hold = Find(sAirHold);
         if (up != nullptr && sLegs.clip == up && sLegs.frame + up->fps / 20.0f < (float)(up->frames - 1)) {
             sLegs.frame += up->fps / 20.0f;
-        } else if (up != nullptr && sLegs.clip != up && p->actor.velocity.y > 0.0f && sLegs.clip != Find("BOTH_INAIR1")) {
+        } else if (up != nullptr && sLegs.clip != up && p->actor.velocity.y > 0.0f && sLegs.clip != hold) {
             Play(sLegs, up, 0.0f);
         } else {
-            Play(sLegs, Find("BOTH_INAIR1"), 0.0f);
+            Play(sLegs, hold, 0.0f);
         }
         Finish(sLegs, false);
         return;
@@ -1585,6 +1652,29 @@ void PickTorso(Player* p) {
     Finish(sTorso, sLand == 0 && !sAir && sAct == NO_ACT);
 }
 
+// Shields are out of use, and a sword he does not own is not put in his hand when he changes age.
+void PutAwayOldGear(Player* p) {
+    if (CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD) != EQUIP_VALUE_SHIELD_NONE) {
+        Inventory_ChangeEquipment(EQUIP_TYPE_SHIELD, EQUIP_VALUE_SHIELD_NONE);
+    }
+    if (p->currentShield != PLAYER_SHIELD_NONE) {
+        p->currentShield = PLAYER_SHIELD_NONE;
+    }
+    if (CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD) == EQUIP_VALUE_SWORD_KOKIRI && !CHECK_OWNED_EQUIP(EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_KOKIRI)) {
+        Inventory_ChangeEquipment(EQUIP_TYPE_SWORD, EQUIP_VALUE_SWORD_NONE);
+        if (gSaveContext.equips.buttonItems[0] == ITEM_SWORD_KOKIRI) {
+            gSaveContext.equips.buttonItems[0] = ITEM_NONE;
+        }
+    }
+}
+
+void SetType(int type, Player* p) {
+    sType = type;
+    sExtend = 0.0f;
+    StopSwing(p);
+    sThrow = HELD;
+}
+
 void Update() {
     if (gPlayState == nullptr) {
         return;
@@ -1604,6 +1694,10 @@ void Update() {
     }
     sItem = held != PLAYER_IA_NONE;
     sHandOver = sItem || !sActive ? 0 : std::max(0, sHandOver - 1);
+    if (toggle || nextType) {
+        sIdleClip = nullptr;
+        sIdleTicks = 0;
+    }
     if (sActive && toggle) {
         if (sItem) {
             Player_UseItem(gPlayState, p, ITEM_NONE);
@@ -1614,15 +1708,19 @@ void Update() {
         }
     }
     if (sActive && nextType) {
-        sType = (sType + 1) % BLADE_TYPE_MAX;
-        sExtend = 0.0f;
-        StopSwing(p);
-        sThrow = HELD;
+        SetType((sType + 1) % BLADE_TYPE_MAX, p);
     }
     if (sActive && nextColor) {
         sColor = (sColor + 1) % 6;
     }
-    const bool hidden = !sActive || sItem || Busy(p);
+    if (sActive) {
+        PutAwayOldGear(p);
+    }
+    const bool scene = gPlayState->csCtx.state != CS_STATE_IDLE;
+    const bool hidden = !sActive || sItem || Busy(p) || scene;
+    if (scene) {
+        sExtend = 0.0f;
+    }
     Math_StepToF(&sExtend, (sLit && !hidden) ? 1.0f : 0.0f, 0.2f);
     if (hidden || (!sControl && !CanPose(p))) {
         sPoseValid = sLegs.valid = sTorso.valid = false;
@@ -1636,6 +1734,12 @@ void Update() {
     sPose = sLegs.out;
     std::copy(sTorso.out.rot + kUpper, sTorso.out.rot + kLimbs, sPose.rot + kUpper);
     std::copy(sTorso.out.blade, sTorso.out.blade + 2, sPose.blade);
+    if (sControl && (sAct == FLIP || sAct == WALL_RUN)) {
+        // His spine hangs off his hips, so a swing in the middle of a flip turns over with him.
+        const Quat& was = sTorso.out.rot[2];
+        const Quat over = Mul(sLegs.out.rot[2], { was.w, -was.x, -was.y, -was.z });
+        sPose.rot[kUpper] = Mul(over, sPose.rot[kUpper]);
+    }
     if (sControl && !sFixed && !sAir && !sSwim && sAct == NO_ACT && sMoveR != 0) {
         // Strafing turns the hips toward the way he is going while his chest stays facing forward.
         const float turn = (sMoveF == 0 ? 45.0f : 22.0f) * (sMoveR < 0 ? 1.0f : -1.0f) * (sMoveF < 0 ? -1.0f : 1.0f);
@@ -2001,35 +2105,160 @@ extern "C" s32 JediMode_IsActive(void) {
     return sActive && gPlayState != nullptr;
 }
 
-static bool HasStyleIcon() {
-    return sActive && gPlayState != nullptr && sTex.count("style_fast") && sTex.count("style_med") && sTex.count("style_strong");
+extern "C" s32 JediMode_IsControlling(void) {
+    return sControl && gPlayState != nullptr;
 }
 
-// The minimap makes room for the style graphic in the corner.
+static bool HasGauge() {
+    if (!sActive || gPlayState == nullptr) {
+        return false;
+    }
+    for (const char* n : { "style_fast", "style_med", "style_strong", "hud_frame", "hud_tic1", "hud_tic2", "hud_tic3", "hud_tic4",
+                           "digit_0", "digit_1" }) {
+        if (sTex.count(n) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The minimap makes room for the corner gauge.
 extern "C" s16 JediMode_MinimapLift(void) {
-    return HasStyleIcon() ? 30 : 0;
+    return HasGauge() ? 44 : 0;
 }
 
-// Jedi Academy's own saber style graphic. Dual and staff share the medium one there too.
+// The three sabers stand in for the three swords on the equipment page, and there are no shields.
+extern "C" s32 JediMode_EquipValue(s32 row) {
+    if (JediMode_IsActive()) {
+        if (row == EQUIP_TYPE_SWORD) {
+            return sType + 1;
+        }
+        if (row == EQUIP_TYPE_SHIELD) {
+            return 0;
+        }
+    }
+    return CUR_EQUIP_VALUE(row);
+}
+
+extern "C" void JediMode_SelectSaber(s32 type) {
+    if (gPlayState != nullptr && type >= 0 && type < BLADE_TYPE_MAX) {
+        SetType(type, GET_PLAYER(gPlayState));
+        sLit = true;
+    }
+}
+
+extern "C" void* JediMode_SaberIcon(s32 type) {
+    auto it = sTex.find("icon_" + std::to_string(type));
+    return JediMode_IsActive() && it != sTex.end() && it->second.w == 32 && it->second.h == 32 ? it->second.data : nullptr;
+}
+
+// Fills in a name plate the way the menu wants it: 128x16, four bits a pixel, three of brightness and one solid or not.
+extern "C" s32 JediMode_SaberName(s32 item, void* out) {
+    auto it = sTex.find("name_" + std::to_string(item - ITEM_SWORD_KOKIRI));
+    if (!JediMode_IsActive() || it == sTex.end() || it->second.w != 128 || it->second.h != 16) {
+        return false;
+    }
+    u8* to = (u8*)out;
+    for (int i = 0; i < 128 * 16; i += 2) {
+        auto pixel = [&](int k) {
+            const int v = it->second.data[k * 4] >> 5;
+            return v << 1 | (v > 0);
+        };
+        to[i / 2] = (u8)(pixel(i) << 4 | pixel(i + 1));
+    }
+    return true;
+}
+
+// One picture on the screen. Positions and sizes are in Jedi Academy's 640x480; the game's own screen is half that.
+static void DrawPic(Gfx*& g, const Tex& t, float x, float y, float w, float h, const Color_RGBA8& c) {
+    const s32 left = (s32)lroundf(x * 2.0f), top = (s32)lroundf(y * 2.0f); // quarter pixels
+    const s32 wide = (s32)lroundf(w * 2.0f), high = (s32)lroundf(h * 2.0f);
+    gDPPipeSync(g++);
+    gDPSetPrimColor(g++, 0, 0, c.r, c.g, c.b, c.a);
+    gDPLoadTextureTile(g++, (uintptr_t)t.data, G_IM_FMT_RGBA, G_IM_SIZ_32b, t.w, t.h, 0, 0, t.w - 1, t.h - 1, 0, G_TX_CLAMP,
+                       G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+    gSPWideTextureRectangle(g++, left, top, left + wide, top + high, G_TX_RENDERTILE, 0, 0, (t.w << 12) / wide, (t.h << 12) / high);
+}
+
+// Marks what he is really facing: a line from his eyes along the view, and wherever that ends up on the screen.
+static bool FindCrosshair(PlayState* play, Vec3f* at, Color_RGBA8* color) {
+    Player* p = GET_PLAYER(play);
+    const float yaw = sYaw * (3.14159265f / 180.0f), pitch = sPitch * (3.14159265f / 180.0f), k = BodyUnit();
+    const Vec3f dir = { sinf(yaw) * cosf(pitch), -sinf(pitch), cosf(yaw) * cosf(pitch) };
+    Vec3f from = { p->actor.world.pos.x, p->actor.world.pos.y + (sCrouch ? 36.0f : 60.0f) * k, p->actor.world.pos.z };
+    float reach = 4096.0f * kUnit;
+    Vec3f to = { from.x + dir.x * reach, from.y + dir.y * reach, from.z + dir.z * reach }, hit;
+    CollisionPoly* poly = nullptr;
+    s32 bgId = 0;
+    if (BgCheck_EntityLineTest1(&play->colCtx, &from, &to, &hit, &poly, true, true, true, true, &bgId)) {
+        reach = Math_Vec3f_DistXYZ(&from, &hit);
+    }
+    for (int cat : { (int)ACTORCAT_ENEMY, (int)ACTORCAT_BOSS, (int)ACTORCAT_NPC }) {
+        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
+            const Vec3f d = { a->focus.pos.x - from.x, a->focus.pos.y - from.y, a->focus.pos.z - from.z };
+            const float along = d.x * dir.x + d.y * dir.y + d.z * dir.z;
+            if (a->update == nullptr || a->draw == nullptr || along < 0.0f || along > reach) {
+                continue;
+            }
+            const float x = d.x - dir.x * along, y = d.y - dir.y * along, z = d.z - dir.z * along;
+            if (x * x + z * z < 20.0f * 20.0f && y < 45.0f && y > -20.0f) { // passes through its body
+                reach = along;
+                *color = cat == ACTORCAT_NPC ? Color_RGBA8{ 0, 255, 0, color->a } : Color_RGBA8{ 255, 26, 26, color->a };
+            }
+        }
+    }
+    *at = { from.x + dir.x * reach, from.y + dir.y * reach, from.z + dir.z * reach };
+    return true;
+}
+
+// Jedi Academy's corner gauge: Force power around the outside, the saber style in the middle. Dual and staff share the
+// medium one there too. Nothing uses the Force yet, so it is always full.
 extern "C" void JediMode_DrawHud(PlayState* play) {
-    const InterfaceContext& ui = play->interfaceCtx;
-    if (!HasStyleIcon() || sItem || ui.healthAlpha == 0) {
+    const u8 alpha = (u8)std::clamp((int)play->interfaceCtx.healthAlpha, 0, 255);
+    if (!HasGauge() || alpha == 0) {
         return;
     }
-    const Tex& t = sTex[sType != SINGLE || sStyle == 2 ? "style_med" : sStyle == 1 ? "style_fast" : "style_strong"];
-    constexpr int size = 32;
-    const s32 x = OTRGetRectDimensionFromRightEdge(SCREEN_WIDTH - size - 10), y = SCREEN_HEIGHT - size - 6;
     OPEN_DISPS(play->state.gfxCtx);
     Gfx_SetupDL_39Overlay(play->state.gfxCtx);
     Gfx* g = OVERLAY_DISP;
     gDPPipeSync(g++);
     gDPSetTextureLUT(g++, G_TT_NONE);
+    gDPSetTextureFilter(g++, G_TF_BILERP);
     gDPSetCombineMode(g++, G_CC_MODULATERGBA_PRIM, G_CC_MODULATERGBA_PRIM);
-    gDPSetPrimColor(g++, 0, 0, 255, 255, 255, sLit ? ui.healthAlpha : ui.healthAlpha / 3);
-    gDPLoadTextureBlock(g++, (uintptr_t)t.data, G_IM_FMT_RGBA, G_IM_SIZ_32b, t.w, t.h, 0, G_TX_CLAMP, G_TX_CLAMP, 6, 6,
-                        G_TX_NOLOD, G_TX_NOLOD);
-    gSPWideTextureRectangle(g++, x << 2, y << 2, (x + size) << 2, (y + size) << 2, G_TX_RENDERTILE, 0, 0,
-                            (t.w << 10) / size, (t.h << 10) / size);
+
+    const float right = (float)OTRGetRectDimensionFromRightEdge(SCREEN_WIDTH) * 2.0f, top = 368.0f;
+    const Color_RGBA8 white = { 255, 255, 255, alpha };
+    DrawPic(g, sTex["hud_frame"], right - 112.0f, top, 112.0f, 112.0f, white);
+    static const float kTics[4][2] = { { -65.0f, -5.0f }, { -89.0f, 4.0f }, { -109.0f, 24.0f }, { -119.0f, 48.0f } };
+    for (int i = 0; i < 4; i++) {
+        DrawPic(g, sTex["hud_tic" + std::to_string(i + 1)], right + kTics[i][0], top + kTics[i][1], 56.0f, 56.0f, white);
+    }
+    const std::string power = "100";
+    float x = right - 107.0f + 6.0f * (float)(3 - power.size());
+    for (char c : power) {
+        DrawPic(g, sTex[std::string("digit_") + c], x, top + 98.0f, 6.0f, 12.0f, { 92, 134, 184, alpha });
+        x += 7.0f;
+    }
+    if (!sItem) {
+        const Color_RGBA8 style = { 255, 255, 255, sLit ? alpha : (u8)(alpha / 3) };
+        if (sType != SINGLE || sStyle == 2) {
+            DrawPic(g, sTex["style_med"], right - 70.0f, top + 43.0f, 26.0f, 26.0f, style);
+        } else if (sStyle == 1) {
+            DrawPic(g, sTex["style_fast"], right - 85.0f, top + 69.0f, 24.0f, 24.0f, style);
+        } else {
+            DrawPic(g, sTex["style_strong"], right - 49.0f, top + 24.0f, 26.0f, 26.0f, style);
+        }
+    }
+
+    Vec3f at, on;
+    Color_RGBA8 color = white;
+    if (sControl && !sFixed && sTex.count("crosshair") && play->pauseCtx.state == 0 && FindCrosshair(play, &at, &color)) {
+        f32 w;
+        SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &at, &on, &w);
+        if (w > 0.01f && fabsf(on.x) < w * 2.0f && fabsf(on.y) < w) {
+            DrawPic(g, sTex["crosshair"], 320.0f + 320.0f * on.x / w - 12.0f, 240.0f - 240.0f * on.y / w - 12.0f, 24.0f, 24.0f, color);
+        }
+    }
     gDPPipeSync(g++);
     OVERLAY_DISP = g;
     CLOSE_DISPS(play->state.gfxCtx);

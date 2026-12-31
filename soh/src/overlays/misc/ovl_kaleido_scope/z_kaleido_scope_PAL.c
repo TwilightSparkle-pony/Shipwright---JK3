@@ -1,6 +1,7 @@
 #include "z_kaleido_scope.h"
 #include <stdlib.h>
 #include <string.h>
+#include "soh/Enhancements/JediMode/JediMode.h"
 
 #include "textures/item_name_static/item_name_static.h"
 #include "textures/icon_item_static/icon_item_static.h"
@@ -2497,7 +2498,10 @@ void KaleidoScope_UpdateNamePanel(PlayState* play) {
 
                 const char* textureName = iconNameTextures[sp2A];
 
-                if (!GameInteractor_Should(VB_DRAW_CUSTOM_ITEM_NAME, false, pauseCtx->namedItem)) {
+                if ((pauseCtx->pageIndex == PAUSE_EQUIP) && (pauseCtx->namedItem >= ITEM_SWORD_KOKIRI) &&
+                    (pauseCtx->namedItem <= ITEM_SWORD_BGS) &&
+                    JediMode_SaberName(pauseCtx->namedItem, pauseCtx->nameSegment)) {
+                } else if (!GameInteractor_Should(VB_DRAW_CUSTOM_ITEM_NAME, false, pauseCtx->namedItem)) {
                     memcpy(pauseCtx->nameSegment, textureName, strlen(textureName) + 1);
                 }
             }
@@ -3289,8 +3293,8 @@ void KaleidoScope_InitVertices(PlayState* play, GraphicsContext* gfxCtx) {
     }
 
     for (phi_t3 = 0; phi_t3 < 4; phi_t3++, phi_t4 += 4) {
-        if (CUR_EQUIP_VALUE(phi_t3) != 0) {
-            phi_t2 = (CUR_EQUIP_VALUE(phi_t3) + D_8082B134[phi_t3] - 1) * 4;
+        if (JediMode_EquipValue(phi_t3) != 0) {
+            phi_t2 = (JediMode_EquipValue(phi_t3) + D_8082B134[phi_t3] - 1) * 4;
 
             pauseCtx->equipVtx[phi_t4 + 0].v.ob[0] = pauseCtx->equipVtx[phi_t4 + 2].v.ob[0] =
                 pauseCtx->equipVtx[phi_t2].v.ob[0] - 2;

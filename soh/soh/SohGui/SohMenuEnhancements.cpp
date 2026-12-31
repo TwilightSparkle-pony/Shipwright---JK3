@@ -1843,6 +1843,10 @@ void SohMenu::AddMenuEnhancements() {
         .CVar(CVAR_ENHANCEMENT("JediMode.JumpLevel"))
         .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
             "How high holding jump can carry Link. 3 is the highest upgrade, 0 is an ordinary jump."));
+    AddWidget(path, "Climb Ladders And Vines", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("JediMode.Climb"))
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Walking into a ladder or vines climbs it the way Link normally does. Off, a Force jump has to do."));
 
     // Extra Modes
     path.sidebarName = "Extra Modes";

@@ -3,6 +3,7 @@
  * Overlay: ovl_En_Md
  * Description: Mido
  */
+#include "soh/Enhancements/JediMode/JediMode.h"
 
 #include "z_en_md.h"
 #include "objects/object_md/object_md.h"
@@ -381,6 +382,12 @@ u16 EnMd_GetTextKokiriForest(PlayState* play, EnMd* this) {
 
     if (Flags_GetEventChkInf(EVENTCHKINF_SHOWED_MIDO_SWORD_SHIELD)) {
         return 0x1034;
+    }
+
+    // Shields and swords are not worn in Jedi Mode, so having them is enough.
+    if (JediMode_IsActive() && CHECK_OWNED_EQUIP(EQUIP_TYPE_SHIELD, EQUIP_INV_SHIELD_DEKU) &&
+        CHECK_OWNED_EQUIP(EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_KOKIRI)) {
+        return 0x1033;
     }
 
     if ((CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD) == EQUIP_VALUE_SHIELD_DEKU) &&

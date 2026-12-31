@@ -5805,6 +5805,11 @@ void func_8083AA10(Player* this, PlayState* play) {
 
                 this->floorSfxOffset = this->prevFloorSfxOffset;
 
+                if (JediMode_IsControlling()) { // no leaping off, diving, or turning to hang from the edge
+                    Player_AnimPlayLoop(play, this, &gPlayerAnim_link_normal_landing_wait);
+                    return;
+                }
+
                 if ((this->actor.bgCheckFlags & BGCHECKFLAG_GROUND_LEAVE) &&
                     !(this->stateFlags1 & PLAYER_STATE1_IN_WATER) && (sPrevFloorProperty != FLOOR_PROPERTY_6) &&
                     (sPrevFloorProperty != FLOOR_PROPERTY_9) && (sYDistToFloor > 20.0f) &&

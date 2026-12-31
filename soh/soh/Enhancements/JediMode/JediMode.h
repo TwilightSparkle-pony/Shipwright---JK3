@@ -9,9 +9,16 @@ void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex);
 s32 JediMode_IsPosing(Player* player);
 // True while Jedi Mode is switched on: Tab opens the menu instead of swapping art packs, and Link keeps his detailed model.
 s32 JediMode_IsActive(void);
-// The saber style graphic, and how far the minimap moves up to make room for it.
+// True while Jedi Mode is moving Link itself: he just drops off ledges instead of leaping from or hanging on them.
+s32 JediMode_IsControlling(void);
+// The corner gauge and the crosshair, and how far the minimap moves up to make room.
 void JediMode_DrawHud(PlayState* play);
 s16 JediMode_MinimapLift(void);
+// The equipment page: which column of a row is worn, picking a saber (0 single, 1 dual, 2 staff), and its picture and name.
+s32 JediMode_EquipValue(s32 row);
+void JediMode_SelectSaber(s32 type);
+void* JediMode_SaberIcon(s32 type);
+s32 JediMode_SaberName(s32 item, void* out);
 #ifdef __cplusplus
 }
 #endif
