@@ -1,4 +1,5 @@
 #include "global.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "vt.h"
 
 #include <string.h>
@@ -1161,6 +1162,7 @@ void Play_Update(PlayState* play) {
                     CollisionCheck_Damage(play, &play->colChkCtx);
 
                     PLAY_LOG(3631);
+                    JediMode_BeginTick(play);
                     CollisionCheck_ClearContext(play, &play->colChkCtx);
 
                     PLAY_LOG(3637);
@@ -1176,10 +1178,12 @@ void Play_Update(PlayState* play) {
                     func_800645A0(play, &play->csCtx);
 
                     PLAY_LOG(3651);
-                    Effect_UpdateAll(play);
+                    if (JediMode_WorldRuns()) {
+                        Effect_UpdateAll(play);
 
-                    PLAY_LOG(3657);
-                    EffectSs_UpdateAll(play);
+                        PLAY_LOG(3657);
+                        EffectSs_UpdateAll(play);
+                    }
 
                     PLAY_LOG(3662);
                 }

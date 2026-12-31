@@ -117,6 +117,7 @@
 #include "soh/ShipInit.hpp"
 #include "soh/SohGui/SohModals.h"
 extern "C" s32 JediMode_IsActive(void);
+extern "C" s32 JediMode_IsSlowing(void);
 extern "C" void JediMode_MixAudio(s16* samples, u32 frames);
 
 #ifdef _MSC_VER
@@ -1701,6 +1702,9 @@ extern "C" void Graph_StartFrame() {
 
     switch (dwScancode) {
         case KbScancode::LUS_KB_F1: {
+            if (JediMode_IsActive()) {
+                break;
+            }
             std::shared_ptr<SohModalWindow> modal =
                 static_pointer_cast<SohModalWindow>(gui->GetGuiWindow("Modal Window"));
             if (modal->IsPopupOpen("Menu Moved")) {
@@ -1811,7 +1815,7 @@ void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
     for (int i = 0; i < count; i++) {
         time += step;
         std::unordered_map<Mtx*, MtxF> mtx_replacements =
-            (time == denom) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
+            (time == denom && !JediMode_IsSlowing()) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
         intp->mInterpolationT = (float)time / denom;
         wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements);
         intp->mInterpolationIndex++;

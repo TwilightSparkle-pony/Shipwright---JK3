@@ -3,6 +3,7 @@
 //   1 blade on / off (or puts an item away), 2 blade type (single, dual, staff), 3 blade color
 //   H J L U are the C buttons (left, down, right, up), E or Enter is the game's own A button, Tab or M opens the pause menu
 //   mouse look, WASD, Shift walk, Space jump (hold to go higher), C crouch (roll when running)
+//   F uses the chosen Force power, Q and R choose, F1 pushes, F2 pulls, F3 is Force Speed
 //   left mouse swing, Ctrl target, right mouse or Alt throws the blade (kicks with the staff), middle mouse changes style
 #include "JediMode.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
@@ -23,13 +24,18 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 extern "C" {
 #include "macros.h"
 #include "functions.h"
 #include "variables.h"
+#include "overlays/actors/ovl_En_Bom/z_en_bom.h"
+#include "overlays/actors/ovl_En_Nutsball/z_en_nutsball.h"
+#include "overlays/actors/ovl_En_Okuta/z_en_okuta.h"
 extern PlayState* gPlayState;
+extern EffectSsInfo sEffectSsInfo;
 extern Gfx* gPlayerLeftHandClosedDLs[];
 extern Gfx* sPlayerRightHandClosedDLs[];
 void Player_UseItem(PlayState* play, Player* player, s32 item);
@@ -133,9 +139,9 @@ bool sPoseValid = false;
 bool sKeyWas[32];
 
 // Sounds are mixed straight into the game's own output, on its audio thread. Two sounds on the same channel replace each
-// other, except on AUTO, and the two loops only last as long as they keep being asked for.
+// other, except on AUTO, and the loops only last as long as they keep being asked for.
 enum Channel { AUTO, WEAPON, BODY };
-enum LoopSlot { HUM, FLYING, LOOP_MAX };
+enum LoopSlot { HUM, FLYING, RUSH, LOOP_MAX };
 struct Voice {
     const Sound* sound = nullptr;
     u32 at = 0;
@@ -1517,6 +1523,568 @@ void Swim(Player* p, float depth, float yaw, float pitch, bool rise, bool sink) 
     }
 }
 
+// The Force powers, by Jedi Academy's own numbers. Each has a level from 0 (not learned) to 3.
+enum Power { POWER_SPEED, POWER_PUSH, POWER_PULL, POWER_MAX }; // in the order the selection bar shows them
+const char* const kPowerId[] = { "speed", "push", "pull" };
+int sPower = POWER_PUSH; // the one the use key sets off
+int sPowerShow = 0;      // ticks the selection bar stays up
+
+int PowerLevel(int power) {
+    static const char* const kLevel[] = { CVAR_ENHANCEMENT("JediMode.SpeedLevel"), CVAR_ENHANCEMENT("JediMode.PushLevel"),
+                                          CVAR_ENHANCEMENT("JediMode.PullLevel") };
+    return std::clamp(CVarGetInteger(kLevel[power], 3), 0, 3);
+}
+
+void PickPower(int step) {
+    sPowerShow = 28;
+    for (int i = 0; i < POWER_MAX; i++) {
+        sPower = (sPower + step + POWER_MAX) % POWER_MAX;
+        if (PowerLevel(sPower) > 0) {
+            PlaySound("interface/sub_select");
+            return;
+        }
+    }
+}
+
+// Force Speed slows everything but Link. The world only takes a step on some ticks; in between, the actors it skips keep
+// the colliders and hits they had, and the picture glides from their last step to this one.
+bool sSpeed = false;
+float sSpeedAge = 0.0f, sSpeedLength = 0.0f; // milliseconds of the slowed world's time
+float sScale = 1.0f;                         // how fast the world runs beside him
+bool sSlowing = false, sWorldRuns = true;
+float sWorldAt = 1.0f; // how much of the world's current step has been shown by the end of this tick
+std::vector<Collider*> sLastAC, sLastOC;
+std::unordered_map<Actor*, CollisionCheckInfo> sKeptHits;
+std::unordered_set<const void*> sSlowed;
+
+void StopSpeed() {
+    sSpeed = false;
+}
+
+void ForceSpeed() {
+    static const float kScale[] = { 1.0f, 0.75f, 0.5f, 0.25f };
+    if (sSpeed) {
+        if (sSpeedAge > 1500.0f) {
+            StopSpeed();
+        }
+        return;
+    }
+    const int level = PowerLevel(POWER_SPEED);
+    if (level == 0 || !SpendForce(50.0f, 50.0f)) {
+        return;
+    }
+    sSpeed = true;
+    sSpeedAge = 0.0f;
+    sScale = kScale[level];
+    sSpeedLength = 10000.0f * sScale; // always ten of his own seconds
+    PlaySound("force/speed");
+}
+
+// The view closes in and widens while it lasts.
+float SpeedView() {
+    if (!sSpeed) {
+        return 0.0f;
+    }
+    const float left = sSpeedLength - sSpeedAge;
+    const float ease = left < 500.0f ? left / 500.0f : sSpeedAge < 1000.0f ? sSpeedAge / 1000.0f : 1.0f;
+    return std::clamp(ease, 0.0f, 1.0f) * (sScale > 0.6f ? 0.5f : sScale > 0.3f ? 0.75f : 1.0f);
+}
+
+void UpdateSpeed() {
+    if (sSpeed && (sSpeedAge += 50.0f * sScale) >= sSpeedLength) {
+        StopSpeed();
+    }
+    if (sSpeed) {
+        KeepLoop(RUSH, "force/speedloop", 1.0f, 1.0f);
+    }
+}
+
+// Leaves a skipped actor open to being hit, and saves any hit it has not had the chance to answer.
+void HoldActor(Actor* a, bool moved) {
+    CollisionCheckContext& c = gPlayState->colChkCtx;
+    if (a->colChkInfo.damage != 0 || a->colChkInfo.damageEffect != 0) {
+        sKeptHits[a] = a->colChkInfo;
+    }
+    for (Collider* o : sLastAC) {
+        if (o->actor != a || (o->acFlags & AC_HIT) || c.colACCount >= COLLISION_CHECK_AC_MAX) {
+            continue;
+        }
+        if (moved && o->shape == COLSHAPE_CYLINDER) {
+            Collider_UpdateCylinder(a, (ColliderCylinder*)o);
+        }
+        c.colAC[c.colACCount++] = o;
+    }
+    for (Collider* o : sLastOC) {
+        if (o->actor == a && c.colOCCount < COLLISION_CHECK_OC_MAX) {
+            c.colOC[c.colOCCount++] = o;
+        }
+    }
+}
+
+void AnswerHits(Actor* a) {
+    auto it = sKeptHits.find(a);
+    if (it == sKeptHits.end()) {
+        return;
+    }
+    if (a->colChkInfo.damage == 0 && a->colChkInfo.damageEffect == 0) {
+        a->colChkInfo.damage = it->second.damage;
+        a->colChkInfo.damageEffect = it->second.damageEffect;
+        a->colChkInfo.atHitEffect = it->second.atHitEffect;
+        a->colChkInfo.acHitEffect = it->second.acHitEffect;
+    }
+    sKeptHits.erase(it);
+}
+
+// What the Force can take hold of. Anything huge, rooted or fixed to a wall resists, as Academy's biggest enemies do.
+enum Grasp { NOTHING, LIVING, TOY, PICKUP, BOMB, SHOT, BUTTON };
+Grasp GraspOf(const Actor* a) {
+    if (a->update == nullptr || a->init != nullptr) {
+        return NOTHING;
+    }
+    if (a->category == ACTORCAT_ENEMY) {
+        switch (a->id) {
+            case ACTOR_EN_DODONGO:
+            case ACTOR_EN_PEEHAT:
+            case ACTOR_EN_ST:
+            case ACTOR_EN_DEKUBABA:
+            case ACTOR_EN_KAREBABA:
+            case ACTOR_EN_DEKUNUTS:
+            case ACTOR_EN_HINTNUTS:
+            case ACTOR_EN_SHOPNUTS:
+            case ACTOR_EN_DNS:
+            case ACTOR_EN_VM:
+            case ACTOR_EN_WALLMAS:
+            case ACTOR_EN_SW:
+            case ACTOR_EN_FD:
+            case ACTOR_EN_FW:
+            case ACTOR_EN_DH:
+            case ACTOR_EN_DHA:
+            case ACTOR_EN_BIGOKUTA:
+            case ACTOR_EN_RR:
+            case ACTOR_EN_BA:
+            case ACTOR_EN_BX:
+            case ACTOR_EN_FZ:
+            case ACTOR_EN_TP:
+            case ACTOR_EN_PO_SISTERS:
+            case ACTOR_EN_ENCOUNT1:
+            case ACTOR_EN_ENCOUNT2:
+            case ACTOR_EN_CLEAR_TAG:
+            case ACTOR_EN_ANUBICE_TAG:
+            case ACTOR_EN_YUKABYUN:
+                return NOTHING;
+            case ACTOR_EN_OKUTA: // its rocks count as enemies too
+                return a->params == 0x10 ? SHOT : NOTHING;
+            default:
+                return a->draw != nullptr ? LIVING : NOTHING;
+        }
+    }
+    switch (a->id) {
+        case ACTOR_OBJ_TSUBO:
+        case ACTOR_OBJ_KIBAKO:
+            return TOY;
+        case ACTOR_EN_ISHI:
+            return (a->params & 1) == 0 ? TOY : NOTHING; // not the big silver ones
+        case ACTOR_EN_ITEM00:
+        case ACTOR_EN_SI:
+            return PICKUP;
+        case ACTOR_EN_BOM:
+            return a->params == BOMB_BODY ? BOMB : NOTHING;
+        case ACTOR_EN_NUTSBALL:
+        case ACTOR_EN_OKUTA:
+            return a->id == ACTOR_EN_NUTSBALL || a->params == 0x10 ? SHOT : NOTHING;
+        case ACTOR_OBJ_SWITCH:
+            return BUTTON;
+        default:
+            return NOTHING;
+    }
+}
+
+Vec3f Middle(const Actor* a) {
+    if (a->category == ACTORCAT_ENEMY || a->category == ACTORCAT_BOSS || a->category == ACTORCAT_NPC) {
+        return a->focus.pos;
+    }
+    return { a->world.pos.x, a->world.pos.y + 12.0f, a->world.pos.z };
+}
+
+Vec3f Eyes(Player* p) {
+    return { p->actor.world.pos.x, p->actor.world.pos.y + (sCrouch ? 36.0f : 60.0f) * BodyUnit(), p->actor.world.pos.z };
+}
+
+Vec3f Looking() {
+    const float yaw = sYaw * (3.14159265f / 180.0f), pitch = sFixed ? 0.0f : sPitch * (3.14159265f / 180.0f);
+    return { sinf(yaw) * cosf(pitch), -sinf(pitch), cosf(yaw) * cosf(pitch) };
+}
+
+// The first thing along a line from his eyes. Reach comes back as how far that line got.
+Actor* Ahead(Player* p, float& reach) {
+    const Vec3f from = Eyes(p), dir = Looking();
+    Vec3f a = from, b = { from.x + dir.x * reach, from.y + dir.y * reach, from.z + dir.z * reach }, hit;
+    CollisionPoly* poly = nullptr;
+    s32 bgId = 0;
+    if (BgCheck_EntityLineTest1(&gPlayState->colCtx, &a, &b, &hit, &poly, true, true, true, true, &bgId)) {
+        reach = Math_Vec3f_DistXYZ(&a, &hit);
+    }
+    Actor* best = nullptr;
+    for (int cat = 0; cat < ACTORCAT_MAX; cat++) {
+        const bool body = cat == ACTORCAT_ENEMY || cat == ACTORCAT_BOSS || cat == ACTORCAT_NPC;
+        for (Actor* o = gPlayState->actorCtx.actorLists[cat].head; o != nullptr; o = o->next) {
+            if (o->update == nullptr || (body ? o->draw == nullptr : GraspOf(o) == NOTHING)) {
+                continue;
+            }
+            const Vec3f m = Middle(o), d = { m.x - from.x, m.y - from.y, m.z - from.z };
+            const float along = d.x * dir.x + d.y * dir.y + d.z * dir.z;
+            // Something small may rest against, or be part of, the very surface the line ran into.
+            if (along < 0.0f || along > reach + (body || best != nullptr ? 0.0f : o->id == ACTOR_OBJ_SWITCH ? 45.0f : 25.0f)) {
+                continue;
+            }
+            const float x = d.x - dir.x * along, y = d.y - dir.y * along, z = d.z - dir.z * along;
+            if (body ? x * x + z * z < 20.0f * 20.0f && y < 45.0f && y > -20.0f : x * x + y * y + z * z < 22.0f * 22.0f) {
+                reach = along;
+                best = o;
+            }
+        }
+    }
+    return best;
+}
+
+// Things in the middle of being thrown. Their own code waits while they fly, fall and get back up.
+struct Thrown {
+    Actor* actor = nullptr;
+    Vec3f vel; // Academy units a second
+    Grasp kind;
+    bool flier;
+    int age, down;
+    float radius, lift;
+    s16 pitch;
+    u32 culling;
+    ColliderCylinder hit;
+    bool ready = false;
+};
+Thrown sThrown[24];
+Actor* sSwitch = nullptr; // one to set off this tick
+
+Thrown* FindThrown(const Actor* a) {
+    for (Thrown& t : sThrown) {
+        if (t.actor == a) {
+            return &t;
+        }
+    }
+    return nullptr;
+}
+
+void PushFx(const Vec3f& at) {
+    const float yaw = sYaw * (3.14159265f / 180.0f);
+    for (float side : { 55.0f, -55.0f }) {
+        Emit(PUFF, "fx_push", at, { cosf(yaw) * side, 0.0f, -sinf(yaw) * side }, 0.0f, 0.0f, { 8, 8 }, { 10, 10 }, { 0, 0 }, { 0, 0 },
+             { 0.4f, 0.4f }, 0.0f, { 150, 150 });
+    }
+}
+
+void LetGo(Thrown& t) {
+    Actor* a = t.actor;
+    a->shape.rot.x = t.pitch;
+    a->shape.yOffset = t.lift;
+    a->flags = (a->flags & ~ACTOR_FLAG_UPDATE_CULLING_DISABLED) | t.culling;
+    a->velocity = { 0.0f, 0.0f, 0.0f };
+    a->speedXZ = 0.0f;
+    t.actor = nullptr;
+}
+
+// Lets a thrown thing strike whatever it touches, or, with a bomb's force, break apart itself.
+void Strike(Thrown& t, bool shatter) {
+    static ColliderCylinderInit sInitHit = {
+        { COLTYPE_NONE, AT_ON | AT_TYPE_PLAYER, AC_NONE, OC1_NONE, OC2_NONE, COLSHAPE_CYLINDER },
+        { ELEMTYPE_UNK2, { 0x00000002, 0x00, 0x01 }, { 0x00000000, 0x00, 0x00 }, TOUCH_ON | TOUCH_SFX_NONE, BUMP_NONE, OCELEM_NONE },
+        { 12, 24, 0, { 0, 0, 0 } }
+    };
+    if (!t.ready) {
+        Collider_InitCylinder(gPlayState, &t.hit);
+        Collider_SetCylinder(gPlayState, &t.hit, &GET_PLAYER(gPlayState)->actor, &sInitHit);
+        t.ready = true;
+    }
+    t.hit.base.actor = &GET_PLAYER(gPlayState)->actor; // a new one in every scene
+    t.hit.info.toucher.dmgFlags = shatter ? 0x00000048 : 0x00000002;
+    Collider_UpdateCylinder(t.actor, &t.hit);
+    CollisionCheck_SetAT(gPlayState, &gPlayState->colChkCtx, &t.hit.base);
+}
+
+// One step of flying, sliding, lying there and getting up. False once it is over and its own code may go on.
+bool RunThrown(Thrown& t) {
+    Actor* a = t.actor;
+    for (const Collider* c : sLastAC) {
+        if (c->actor == a && (c->acFlags & AC_HIT)) { // hurt while it was down
+            LetGo(t);
+            return false;
+        }
+    }
+    const bool toy = t.kind == TOY, struck = toy && t.ready && (t.hit.base.atFlags & AT_HIT) != 0;
+    t.hit.base.atFlags &= ~AT_HIT;
+    if (struck && t.hit.base.at != nullptr && GraspOf(t.hit.base.at) != TOY) { // not when they only knock together
+        Strike(t, true);
+        LetGo(t);
+        return false;
+    }
+    t.age++;
+    bool ground = (a->bgCheckFlags & 1) != 0 && t.vel.y <= 0.0f;
+    float speed = sqrtf(t.vel.x * t.vel.x + t.vel.z * t.vel.z);
+    if (ground || t.flier) {
+        const float keep = speed > 0.0f ? std::max(0.0f, speed - std::max(speed, 100.0f) * 6.0f * kTick) / speed : 0.0f;
+        t.vel.x *= keep, t.vel.z *= keep;
+        t.vel.y *= t.flier ? keep : 1.0f;
+    }
+    if (!t.flier) {
+        t.vel.y -= 800.0f * kTick;
+    }
+    const Vec3f was = a->world.pos;
+    const float step = kUnit * kTick, fell = t.vel.y;
+    a->prevPos = was;
+    a->world.pos = { was.x + t.vel.x * step, was.y + t.vel.y * step, was.z + t.vel.z * step };
+    a->velocity.y = t.vel.y * step;
+    Actor_UpdateBgCheckInfo(gPlayState, a, std::min(20.0f, t.radius), t.radius, t.flier ? 0.0f : 40.0f, 7);
+    if (a->floorHeight <= BGCHECK_Y_MIN) { // nothing under there, so it stops at the edge
+        a->world.pos = was;
+        t.vel.x = t.vel.z = 0.0f;
+        t.vel.y = std::min(t.vel.y, 0.0f);
+        if (t.age > 40) {
+            LetGo(t);
+            return false;
+        }
+    }
+    speed = sqrtf(t.vel.x * t.vel.x + t.vel.z * t.vel.z);
+    const bool wall = (a->bgCheckFlags & 8) != 0;
+    ground = (a->bgCheckFlags & 1) != 0 && t.vel.y <= 0.0f;
+    if (toy && ((wall && speed > 250.0f) || (ground && fell < -400.0f))) {
+        Strike(t, true);
+        LetGo(t);
+        return false;
+    }
+    if (wall) {
+        t.vel.x = t.vel.z = 0.0f;
+    }
+    if (ground) {
+        t.vel.y = 0.0f;
+    }
+    if (t.kind == LIVING) { // it runs into Link instead of through him
+        const Vec3f& me = GET_PLAYER(gPlayState)->actor.world.pos;
+        const float x = me.x - a->world.pos.x, z = me.z - a->world.pos.z, near_ = t.radius + 14.0f;
+        if (x * x + z * z < near_ * near_ && fabsf(me.y - a->world.pos.y) < 50.0f && t.vel.x * x + t.vel.z * z > 0.0f) {
+            t.vel.x = t.vel.z = 0.0f;
+        }
+    }
+    if (t.age <= 12) { // the push stays visible on it for a moment
+        for (int i = t.kind == LIVING ? 4 : 1; i > 0; i--) {
+            PushFx({ a->world.pos.x + Between(-0.6f, 0.6f) * t.radius, a->world.pos.y + Between(5.0f, t.kind == LIVING ? 50.0f : 15.0f),
+                     a->world.pos.z + Between(-0.6f, 0.6f) * t.radius });
+        }
+    }
+    if (t.kind == LIVING) {
+        if (t.age >= t.down && (ground || t.flier || t.age > t.down + 60)) {
+            LetGo(t);
+            return false;
+        }
+        if (!t.flier) {
+            // Always onto its back: most of them lean or reach forward, which would end up inside the floor.
+            const float k = std::clamp(std::min((float)t.age / 6.0f, (float)(t.down - t.age) / 12.0f), 0.0f, 1.0f);
+            a->shape.rot.x = (s16)((float)t.pitch - k * 16384.0f);
+            a->shape.yOffset = t.lift + k * t.radius * 0.8f / std::max(a->scale.y, 0.001f);
+        }
+        return true;
+    }
+    if (t.kind == PICKUP && Math_Vec3f_DistXYZ(&a->world.pos, &GET_PLAYER(gPlayState)->actor.world.pos) < 45.0f) {
+        LetGo(t);
+        return false;
+    }
+    if ((ground && speed < 20.0f) || t.age > 100) {
+        LetGo(t);
+        return false;
+    }
+    if (toy && speed > 200.0f) {
+        Strike(t, false);
+    }
+    return true;
+}
+
+// Sends one thing on its way. The direction is a unit vector and the force is Academy's knockback.
+void ThrowActor(Actor* a, Grasp kind, const Vec3f& dir, float force) {
+    const Vec3f vel = { dir.x * force * 4.0f, std::max(dir.y * force * 7.5f, force), dir.z * force * 4.0f };
+    if (kind == BOMB) { // its fuse goes on burning, so it does its own flying
+        a->world.rot.y = Math_Atan2S(vel.z, vel.x);
+        a->speedXZ = sqrtf(vel.x * vel.x + vel.z * vel.z) * kUnit / 30.0f;
+        a->velocity.y = vel.y * kUnit / 30.0f;
+        a->bgCheckFlags &= ~1;
+        return;
+    }
+    Thrown* t = FindThrown(a);
+    if (t == nullptr) {
+        t = FindThrown(nullptr);
+        if (t == nullptr) {
+            return;
+        }
+        t->actor = a;
+        t->kind = kind;
+        t->pitch = a->shape.rot.x;
+        t->lift = a->shape.yOffset;
+        t->culling = a->flags & ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+        t->flier = kind == LIVING && !(a->bgCheckFlags & 1) && a->gravity == 0.0f;
+        t->radius = kind == LIVING ? std::clamp((float)a->colChkInfo.cylRadius, 15.0f, 40.0f) : 10.0f;
+        t->hit.base.atFlags = 0;
+    }
+    t->vel = vel;
+    t->age = 0;
+    // Knocked down and back up again takes as long as Academy's own moves for it.
+    t->down = t->flier ? 20 : 56;
+    a->flags |= ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+    a->bgCheckFlags &= ~1;
+}
+
+const Clip* sCast = nullptr; // his arm, while it does the work
+float sCastFrame = 0.0f;
+bool sCastLegs = false;
+int sCastHold = 0, sCastGlow = 0; // ticks before he can swing again, and that his hand still shimmers
+float sCastWait = 0.0f;           // milliseconds of the world's time before the next push or pull
+Vec3f sLeftHand;
+
+void ForceThrow(Player* p, bool pull, bool ground) {
+    static const float kReach[] = { 0.0f, 384.0f, 448.0f, 512.0f }, kPushCone[] = { 1.0f, 1.0f, 0.8f, 0.6f },
+                       kPullCone[] = { 1.0f, 1.0f, 1.0f, 0.8f };
+    const int level = PowerLevel(pull ? POWER_PULL : POWER_PUSH);
+    if (level == 0 || sCastWait > 0.0f || sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB ||
+        !SpendForce(0.0f, 15.0f)) {
+        return;
+    }
+    StopSwing(p);
+    sCast = Find(pull ? "BOTH_FORCEPULL" : "BOTH_FORCEPUSH");
+    sCastFrame = 0.0f;
+    sCastLegs = ground && !sCrouch && sAct == NO_ACT && sVelX * sVelX + sVelZ * sVelZ < 1.0f;
+    sCastHold = pull ? 4 : 13;
+    sCastGlow = (sCast != nullptr ? sCast->frames : 12) + 10;
+    sCastWait = (float)(sCastGlow - 10) * 50.0f * (sSlowing ? sScale : 1.0f) + 500.0f;
+    sIdleTicks = 0;
+    sIdleClip = nullptr;
+    PlaySound(pull ? "force/pull" : "force/push");
+
+    const float cone = pull ? kPullCone[level] : kPushCone[level], radius = kReach[level] * kUnit;
+    const Vec3f eye = Eyes(p), look = Looking(), me = p->actor.world.pos;
+    float reach = radius;
+    Actor* aimed = Ahead(p, reach);
+    Actor* foe = Target(p) != nullptr ? Target(p) : aimed;
+    if (foe != nullptr && GraspOf(foe) != LIVING && foe->category != ACTORCAT_BOSS) {
+        foe = nullptr;
+    }
+    int count = 0;
+    for (int cat = 0; cat < ACTORCAT_MAX; cat++) {
+        for (Actor* a = gPlayState->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
+            const Grasp kind = GraspOf(a);
+            if (kind == NOTHING || a == p->heldActor || a->parent == &p->actor || (pull && (kind == SHOT || kind == BUTTON))) {
+                continue;
+            }
+            const Vec3f m = Middle(a), d = { m.x - eye.x, m.y - eye.y, m.z - eye.z };
+            const float dist = std::max(1.0f, sqrtf(d.x * d.x + d.y * d.y + d.z * d.z));
+            const float dot = (d.x * look.x + d.y * look.y + d.z * look.z) / dist;
+            if (kind == SHOT) { // these are easier to catch
+                if (dot < (cone >= 1.0f ? 0.75f : cone - 0.3f) || dist > (cone >= 1.0f ? 192.0f * kUnit : radius)) {
+                    continue;
+                }
+            } else if (dist > radius || (a != aimed && (cone >= 1.0f || kind == BUTTON || dot < cone))) {
+                continue;
+            }
+            if (a != aimed) { // it has to be in plain sight
+                Vec3f from = eye, to = m, hit;
+                CollisionPoly* poly = nullptr;
+                s32 bgId = 0;
+                if (BgCheck_EntityLineTest1(&gPlayState->colCtx, &from, &to, &hit, &poly, true, true, true, true, &bgId) &&
+                    Math_Vec3f_DistXYZ(&hit, &to) > 15.0f) {
+                    continue;
+                }
+            }
+            count++;
+            if (kind == SHOT) { // the game already knows how to send these back, off a shield
+                Collider& c = a->id == ACTOR_EN_NUTSBALL ? ((EnNutsball*)a)->collider.base : ((EnOkuta*)a)->collider.base;
+                c.atFlags |= AT_HIT | AT_BOUNCED;
+                continue;
+            }
+            if (kind == BUTTON) {
+                const int type = a->params & 7;
+                if (type == 0) {
+                    DynaPolyActor_SetSwitchPressed((DynaPolyActor*)a);
+                    ((DynaPolyActor*)a)->interactFlags |= DYNA_INTERACT_PLAYER_ON_TOP; // most only heed his own weight
+                } else if (type >= 2) {
+                    sSwitch = a;
+                }
+                continue;
+            }
+            Vec3f way = { a->world.pos.x - me.x, a->world.pos.y - me.y, a->world.pos.z - me.z };
+            const float far_ = std::max(1.0f, sqrtf(way.x * way.x + way.y * way.y + way.z * way.z));
+            way = { way.x / far_, way.y / far_, way.z / far_ };
+            float force = pull ? std::min(200.0f, far_ / kUnit) : std::max(100.0f, 200.0f - far_ / kUnit);
+            if (kind == LIVING && level < (pull ? 3 : 2)) {
+                force /= 3.0f;
+            }
+            if (pull) {
+                way = { -way.x, -way.y, -way.z };
+                if (kind == PICKUP) { // up to his hands
+                    way.y += 0.1f;
+                }
+            } else if ((kind == TOY || kind == BOMB) && level == 3 && foe != nullptr && foe != a) { // hurled at whoever he is facing
+                const Vec3f to = { foe->world.pos.x - a->world.pos.x, foe->world.pos.y - a->world.pos.y, foe->world.pos.z - a->world.pos.z };
+                const float n = std::max(1.0f, sqrtf(to.x * to.x + to.y * to.y + to.z * to.z));
+                if (to.x * look.x + to.z * look.z > 0.0f) {
+                    way = { to.x / n, to.y / n, to.z / n };
+                }
+            }
+            ThrowActor(a, kind, way, force);
+        }
+    }
+    // Several at once cost more, up to fifty. Catching nothing costs five.
+    float cost = count == 0 ? 5.0f : 15.0f;
+    if (count > 1 && level == 3) {
+        cost = std::min(50.0f, 15.0f * (float)count);
+    } else if (count > 1 && level == 2 && !pull) {
+        cost = std::clamp(floorf(10.0f * (float)count), 15.0f, 50.0f);
+    }
+    SpendForce(cost, 0.0f);
+}
+
+void UsePower(Player* p, int power, bool ground) {
+    if (power == POWER_SPEED) {
+        ForceSpeed();
+    } else {
+        ForceThrow(p, power == POWER_PULL, ground);
+    }
+}
+
+// Eye and crystal switches answer to being shot, so they get a tap of the right kind.
+void TapSwitch() {
+    static Thrown tap;
+    if (sSwitch != nullptr && sSwitch->update != nullptr) {
+        tap.actor = sSwitch;
+        Strike(tap, false);
+        tap.hit.info.toucher.dmgFlags = (sSwitch->params & 7) == 2 ? 0x0001F820 : 0x00000100;
+        tap.hit.dim.radius = 25;
+        tap.hit.dim.height = 50;
+        tap.hit.dim.yShift = -20;
+        Collider_UpdateCylinder(sSwitch, &tap.hit);
+        tap.actor = nullptr;
+    }
+    sSwitch = nullptr;
+}
+
+void ForgetThrown() {
+    for (Thrown& t : sThrown) {
+        t.actor = nullptr;
+    }
+    sKeptHits.clear();
+    sSlowed.clear();
+    sLastAC.clear();
+    sLastOC.clear();
+    sSwitch = nullptr;
+    sSpeed = sSlowing = false;
+    sWorldRuns = true;
+    sCast = nullptr;
+    sCastHold = sCastGlow = 0;
+    sCastWait = 0.0f;
+}
+
 // Stands in for the game's own movement code.
 void Move(Player* p) {
     const float k = BodyScale();
@@ -1556,6 +2124,12 @@ void Move(Player* p) {
         sLit = true;
     }
 
+    if (sCast != nullptr && (sCastFrame += sCast->fps / 20.0f) >= (float)sCast->frames) {
+        sCast = nullptr;
+    }
+    sCastHold = std::max(0, sCastHold - 1);
+    sCastWait = std::max(0.0f, sCastWait - 50.0f * (sSlowing ? sScale : 1.0f));
+
     if (sAct != NO_ACT) {
         sActFrame += sActClip->fps / 20.0f;
         // A flip that is over keeps its last pose until he lands. Other moves that end in the air settle into a hanging one.
@@ -1569,6 +2143,15 @@ void Move(Player* p) {
 
     const bool ground = (p->actor.bgCheckFlags & 1) != 0 && p->actionFunc != Player_Action_8084411C;
     const float depth = p->actor.yDistToWater / BodyUnit(); // how deep his feet are
+    if (KeyPressed(24, Down(ImGuiKey_F)) && PowerLevel(sPower) > 0) {
+        UsePower(p, sPower, ground);
+    }
+    static const ImGuiKey kPowerKey[] = { ImGuiKey_F3, ImGuiKey_F1, ImGuiKey_F2 };
+    for (int i = 0; i < POWER_MAX; i++) {
+        if (KeyPressed(25 + i, Down(kPowerKey[i]))) {
+            UsePower(p, i, ground);
+        }
+    }
     if (sLeaving && (p->actor.velocity.y <= 0.0f || depth < 0.0f)) {
         sLeaving = false;
     }
@@ -1627,7 +2210,7 @@ void Move(Player* p) {
                 PlaySound("player/land1");
             }
             const bool hard = sFallSpeed * sFallSpeed * 0.0001f > 10.0f;
-            const bool backward = sActName.rfind("BOTH_FLIP_B", 0) == 0;
+            const bool backward = sActName.rfind("BOTH_FLIP_B", 0) == 0, leap = sActName == "BOTH_FORCELONGLEAP_START";
             const bool airKick = sAct == KICK && sActName.find("_AIR") != std::string::npos;
             if (sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP || sAct == WALL_GRAB || airKick) {
                 EndAct();
@@ -1637,8 +2220,8 @@ void Move(Player* p) {
             } else if (sAct == NO_ACT && (hard || sForced || sSlowFall)) {
                 sVelX *= 0.5f;
                 sVelZ *= 0.5f;
-                sLandClip = backward ? "BOTH_LANDBACK1" : "BOTH_LAND1";
-                sLand = 5;
+                sLandClip = leap ? "BOTH_FORCELONGLEAP_LAND" : backward ? "BOTH_LANDBACK1" : "BOTH_LAND1";
+                sLand = leap ? 12 : 5;
             }
             sSlowFall = sForced = sFlipped = false;
         }
@@ -1662,8 +2245,18 @@ void Move(Player* p) {
         if (sCrouch && !wasCrouch && sRunning && sAct == NO_ACT && !Swinging()) {
             TryRoll(p);
         }
-        if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && sForce >= 10.0f &&
-            TryWallJump(p)) {
+        const int jumpLevel = std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3);
+        if (ground && !sAir && jumpPressed && !busy && sSpeed && sSpeedAge <= 250.0f && PowerLevel(POWER_SPEED) == 3 &&
+            jumpLevel == 3 && sMoveF > 0 && sMoveR == 0 && sForce >= 20.0f) { // spends the speed on one enormous leap
+            StopSpeed();
+            Launch(p, 320.0f);
+            Push(475.0f, 0.0f);
+            StartAct(p, FLIP, "BOTH_FORCELONGLEAP_START");
+            sSlowFall = true;
+            SpendForce(20.0f, 20.0f);
+            PlaySound("force/jump", BODY);
+        } else if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && sForce >= 10.0f &&
+                   TryWallJump(p)) {
             SpendForce(10.0f, 10.0f);
             PlaySound("force/jump", BODY);
         } else if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP)) {
@@ -1680,7 +2273,7 @@ void Move(Player* p) {
         } else if (!ground) {
             sAirTicks++;
             const float height = (p->actor.world.pos.y - sJumpStartY) / k;
-            const int level = std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3);
+            const int level = jumpLevel;
             if (jump && sJumpHeld && sJumped && p->actor.velocity.y > 0.0f && !sSlowFall && level > 0 && sAct != ATTACK) {
                 // Holding jump rides the Force upward at a steady climb. Letting go leaves an ordinary jump's push.
                 static const float kHeights[] = { 32.0f, 96.0f, 192.0f, 384.0f }, kStrengths[] = { 225.0f, 420.0f, 590.0f, 840.0f };
@@ -1775,10 +2368,10 @@ void Move(Player* p) {
         }
     }
     UpdateThrow(p, alt);
-    UpdateSwing(p, held && sExtend >= 1.0f, attackPressed && sExtend >= 1.0f);
+    UpdateSwing(p, held && sExtend >= 1.0f && sCastHold == 0, attackPressed && sExtend >= 1.0f && sCastHold == 0);
     // Five quiet seconds with no fight on, then he fidgets, if this stance has one.
     const bool quiet = sMoveF == 0 && sMoveR == 0 && !jump && !crouch && !held && !alt && speed < 1.0f && ground && !sAir &&
-                       !sSwim && sAct == NO_ACT && sPhase == READY && sThrow == HELD && sLand == 0 && target == nullptr;
+                       !sSwim && sAct == NO_ACT && sPhase == READY && sCast == nullptr && sThrow == HELD && sLand == 0 && target == nullptr;
     if (!quiet || NearestEnemy(p, 200.0f) != nullptr) {
         sIdleTicks = 0;
         sIdleClip = nullptr;
@@ -1837,6 +2430,7 @@ void Leave(Player* p) {
     EndAct();
     sSlowFall = sSwim = sLeaving = sRunning = false;
     sThrow = HELD;
+    sCast = nullptr;
     sControl = sCamValid = false;
     sIdleClip = nullptr;
     sIdleTicks = 0;
@@ -1925,6 +2519,11 @@ void PickLegs(Player* p) {
         Finish(sLegs, false);
         return;
     }
+    if (sControl && sCast != nullptr && sCastLegs && going < 10.0f && !sAir && !sSwim) {
+        Play(sLegs, sCast, sCastFrame);
+        Finish(sLegs, false);
+        return;
+    }
     if (sControl && sIdleClip != nullptr) {
         // Only the medium stance has fidgets of its own. The others borrow its arm and head movements on top of their pose.
         const bool own = !sLit || strcmp(Stance(), "BOTH_STAND2") == 0;
@@ -1993,6 +2592,11 @@ void PickLegs(Player* p) {
 void PickTorso(Player* p) {
     if (sControl && (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB)) {
         Play(sTorso, sActClip, sActFrame);
+        Finish(sTorso, false);
+        return;
+    }
+    if (sControl && sCast != nullptr) {
+        Play(sTorso, sCast, sCastFrame);
         Finish(sTorso, false);
         return;
     }
@@ -2103,6 +2707,12 @@ void HitSounds(Player* p) {
 
 void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
     UpdateFx();
+    UpdateSpeed();
+    TapSwitch();
+    if (sCastGlow > 0) {
+        sCastGlow--;
+        PushFx(sLeftHand);
+    }
     Math_StepToF(&sHeadRoom, Swinging() ? 0.0f : LINK_IS_ADULT ? 3.5f : 2.0f, 1.0f);
     sGlowSize = Between(2.55f, 3.0f);
     sCoreSize = Between(0.775f, 1.225f);
@@ -2138,7 +2748,7 @@ void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
     }
     sWallWait = std::max(0, sWallWait - 1);
     // The Force comes back ten points a second, but not while the saber is out there or in the middle of acrobatics.
-    const bool using_ = sThrow != HELD || (sAir && sForced) || sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ||
+    const bool using_ = sSpeed || sThrow != HELD || (sAir && sForced) || sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ||
                         sAct == WALL_GRAB || (sAct == ATTACK && !FreeMove(sActName));
     if (!using_) {
         sForce = std::min(100.0f, sForce + 0.5f);
@@ -2169,6 +2779,7 @@ void Update() {
     const bool on = CVarGetInteger(CVAR_ENHANCEMENT("JediMode.Enabled"), 1) != 0;
     if (sActive && !on) {
         Leave(p);
+        StopSpeed();
     }
     sActive = on;
     const s8 held = p->heldItemAction;
@@ -2195,6 +2806,13 @@ void Update() {
     }
     if (sActive && nextColor) {
         sColor = (sColor + 1) % 6;
+    }
+    sPowerShow = std::max(0, sPowerShow - 1);
+    if (KeyPressed(29, sActive && !sItem && Down(ImGuiKey_R))) {
+        PickPower(1);
+    }
+    if (KeyPressed(30, sActive && !sItem && Down(ImGuiKey_Q))) {
+        PickPower(-1);
     }
     if (sActive) {
         PutAwayOldGear(p);
@@ -2273,7 +2891,7 @@ void MoveCamera(Player* p) {
         sCamTarget = Lerp(sCamTarget, target, 0.5f);
     }
     CameraLine(head, sCamTarget, &sCamTarget);
-    const float range = 80.0f * k * CVarGetFloat(CVAR_ENHANCEMENT("JediMode.CameraDistance"), 1.25f);
+    const float range = std::max(20.0f, 80.0f * CVarGetFloat(CVAR_ENHANCEMENT("JediMode.CameraDistance"), 1.25f) - 60.0f * SpeedView()) * k;
     const Vec3f eye = { target.x - fwd.x * range, target.y - fwd.y * range, target.z - fwd.z * range };
     const float tilt = fabsf(sPitch) / 115.0f;
     sCamEye = sCamValid ? Lerp(sCamEye, eye, 0.3f + 0.7f * tilt * tilt) : eye;
@@ -2293,7 +2911,8 @@ void SetCamera() {
     Vec3f eye = sCamEye;
     Vec3f at = { eye.x + sinf(yaw) * cosf(pitch) * 80.0f, eye.y - sinf(pitch) * 80.0f, eye.z + cosf(yaw) * cosf(pitch) * 80.0f };
     func_800AA358(&gPlayState->view, &eye, &at, &up);
-    gPlayState->view.fovy = 64.4f;
+    // Eighty degrees across, or up to a hundred and twenty during Force Speed, on a 4:3 picture.
+    gPlayState->view.fovy = atanf(0.75f * tanf((40.0f + 20.0f * SpeedView()) * (3.14159265f / 180.0f))) * (360.0f / 3.14159265f);
     // The rest of the game (sound, distance checks) asks the camera where it is.
     Camera* cam = gPlayState->cameraPtrs[CAM_ID_MAIN];
     cam->eye = cam->eyeNext = eye;
@@ -2875,10 +3494,28 @@ static void TakeGuardHits(Player* p) {
 static s8 sRealShield = -1;
 static void BeforeActor(void* ref, bool* should) {
     Actor* actor = (Actor*)ref;
-    if (gPlayState == nullptr || !sControl) {
+    if (gPlayState == nullptr || !*should) {
         return;
     }
     Player* p = GET_PLAYER(gPlayState);
+    if (actor != &p->actor) {
+        const bool slow = sSlowing && actor != p->naviActor && actor != p->heldActor && actor->parent != &p->actor;
+        if (slow) {
+            sSlowed.insert(actor);
+        }
+        Thrown* thrown = FindThrown(actor);
+        if ((slow && !sWorldRuns) || (thrown != nullptr && RunThrown(*thrown))) {
+            if (thrown == nullptr || thrown->kind == LIVING) { // a flying pot would only hit itself
+                HoldActor(actor, thrown != nullptr);
+            }
+            *should = false;
+            return;
+        }
+        AnswerHits(actor);
+    }
+    if (!sControl) {
+        return;
+    }
     if (actor == &p->actor) {
         HitSounds(p);
         TakeGuardHits(p);
@@ -2898,6 +3535,45 @@ static void AfterActor(void* ref) {
         GET_PLAYER(gPlayState)->currentShield = sRealShield;
         sRealShield = -1;
     }
+}
+
+// Between the last tick's hits and this one's updates: decides whether the world moves this time.
+extern "C" void JediMode_BeginTick(PlayState* play) {
+    const CollisionCheckContext& c = play->colChkCtx;
+    sLastAC.assign(c.colAC, c.colAC + c.colACCount);
+    sLastOC.assign(c.colOC, c.colOC + c.colOCCount);
+    sSlowed.clear();
+    Player* p = GET_PLAYER(play);
+    const bool want = sSpeed && sActive && p != nullptr && !Busy(p) && play->msgCtx.msgMode == MSGMODE_NONE &&
+                      play->csCtx.state == CS_STATE_IDLE;
+    if (want && !sSlowing) {
+        sSlowing = true;
+        sWorldAt = 1.0f;
+    } else if (!want && sWorldAt > 0.999f) {
+        sSlowing = false; // only ever between two of the world's steps, so nothing jumps
+    }
+    sWorldRuns = true;
+    if (sSlowing) {
+        sWorldRuns = sWorldAt + sScale > 1.001f;
+        sWorldAt += sScale - (sWorldRuns ? 1.0f : 0.0f);
+    }
+}
+
+extern "C" s32 JediMode_WorldRuns(void) {
+    return sWorldRuns;
+}
+
+extern "C" s32 JediMode_IsSlowing(void) {
+    return sSlowing;
+}
+
+extern "C" f32 JediMode_WorldStep(f32 step) {
+    return std::clamp(sWorldAt - sScale * (1.0f - step), 0.0f, 1.0f);
+}
+
+extern "C" s32 JediMode_IsSlowed(const void* key) {
+    const u8 *at = (const u8*)key, *first = (const u8*)sEffectSsInfo.table;
+    return sSlowing && (sSlowed.count(key) != 0 || (at >= first && at < first + sEffectSsInfo.tableSize * sizeof(EffectSs)));
 }
 
 extern "C" s32 JediMode_IsActive(void) {
@@ -3022,36 +3698,57 @@ static void DrawPic(Gfx*& g, const Tex& t, float x, float y, float w, float h, c
 // Marks what he is really facing: a line from his eyes along the view, and wherever that ends up on the screen.
 static bool FindCrosshair(PlayState* play, Vec3f* at, Color_RGBA8* color) {
     Player* p = GET_PLAYER(play);
-    const float yaw = sYaw * (3.14159265f / 180.0f), pitch = sPitch * (3.14159265f / 180.0f), k = BodyUnit();
-    const Vec3f dir = { sinf(yaw) * cosf(pitch), -sinf(pitch), cosf(yaw) * cosf(pitch) };
-    Vec3f from = { p->actor.world.pos.x, p->actor.world.pos.y + (sCrouch ? 36.0f : 60.0f) * k, p->actor.world.pos.z };
     float reach = 4096.0f * kUnit;
-    Vec3f to = { from.x + dir.x * reach, from.y + dir.y * reach, from.z + dir.z * reach }, hit;
-    CollisionPoly* poly = nullptr;
-    s32 bgId = 0;
-    if (BgCheck_EntityLineTest1(&play->colCtx, &from, &to, &hit, &poly, true, true, true, true, &bgId)) {
-        reach = Math_Vec3f_DistXYZ(&from, &hit);
-    }
-    for (int cat : { (int)ACTORCAT_ENEMY, (int)ACTORCAT_BOSS, (int)ACTORCAT_NPC }) {
-        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
-            const Vec3f d = { a->focus.pos.x - from.x, a->focus.pos.y - from.y, a->focus.pos.z - from.z };
-            const float along = d.x * dir.x + d.y * dir.y + d.z * dir.z;
-            if (a->update == nullptr || a->draw == nullptr || along < 0.0f || along > reach) {
-                continue;
-            }
-            const float x = d.x - dir.x * along, y = d.y - dir.y * along, z = d.z - dir.z * along;
-            if (x * x + z * z < 20.0f * 20.0f && y < 45.0f && y > -20.0f) { // passes through its body
-                reach = along;
-                *color = cat == ACTORCAT_NPC ? Color_RGBA8{ 0, 255, 0, color->a } : Color_RGBA8{ 255, 26, 26, color->a };
-            }
+    const Vec3f from = Eyes(p), dir = Looking();
+    if (const Actor* a = Ahead(p, reach); a != nullptr) {
+        const Grasp kind = GraspOf(a);
+        if (a->category == ACTORCAT_NPC) {
+            *color = { 0, 255, 0, color->a };
+        } else if (a->category == ACTORCAT_ENEMY || a->category == ACTORCAT_BOSS) {
+            *color = { 255, 26, 26, color->a };
+        } else if (kind != NOTHING && reach < 512.0f * kUnit) { // the Force would take hold of it
+            *color = { 51, 128, 255, color->a };
         }
     }
     *at = { from.x + dir.x * reach, from.y + dir.y * reach, from.z + dir.z * reach };
     return true;
 }
 
+// The powers he knows in a row, the chosen one large in the middle. It goes away by itself.
+static void DrawPowers(Gfx*& g, u8 alpha) {
+    if (sPowerShow == 0 || PowerLevel(sPower) == 0) {
+        return;
+    }
+    int count = 0;
+    for (int i = 0; i < POWER_MAX; i++) {
+        count += PowerLevel(i) > 0;
+    }
+    const Color_RGBA8 white = { 255, 255, 255, alpha };
+    auto pic = [&](const std::string& name, float x, float y, float w, float h, const Color_RGBA8& c) {
+        if (auto it = sTex.find(name); it != sTex.end()) {
+            DrawPic(g, it->second, x, y, w, h, c);
+        }
+    };
+    auto row = [&](int step, int wanted) {
+        float x = step > 0 ? 362.0f : 248.0f;
+        for (int i = sPower + step + POWER_MAX; wanted > 0; i += step + POWER_MAX) {
+            if (PowerLevel(i % POWER_MAX) > 0) {
+                pic(std::string("power_") + kPowerId[i % POWER_MAX], x, 425.0f, 30.0f, 30.0f, white);
+                x += 42.0f * (float)step;
+                wanted--;
+            }
+        }
+    };
+    row(-1, count > 6 ? 3 : (count - 1) / 2);
+    row(1, count > 6 ? 3 : count - 1 - (count - 1) / 2);
+    pic(std::string("power_") + kPowerId[sPower], 290.0f, 410.0f, 60.0f, 60.0f, white);
+    if (auto it = sTex.find(std::string("powername_") + kPowerId[sPower]); it != sTex.end()) {
+        DrawPic(g, it->second, 320.0f - (float)it->second.w * 0.5f, 456.0f, (float)it->second.w, (float)it->second.h, { 144, 169, 200, alpha });
+    }
+}
+
 // Jedi Academy's corner gauge: Force power around the outside, the saber style in the middle. Dual and staff share the
-// medium one there too. Nothing uses the Force yet, so it is always full.
+// medium one there too.
 extern "C" void JediMode_DrawHud(PlayState* play) {
     const u8 alpha = (u8)std::clamp((int)play->interfaceCtx.healthAlpha, 0, 255);
     if (!HasGauge() || alpha == 0) {
@@ -3092,6 +3789,8 @@ extern "C" void JediMode_DrawHud(PlayState* play) {
             DrawPic(g, sTex["style_strong"], right - 49.0f, top + 24.0f, 26.0f, 26.0f, style);
         }
     }
+
+    DrawPowers(g, alpha);
 
     Vec3f at, on;
     Color_RGBA8 color = white;
@@ -3137,8 +3836,12 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
         Matrix_MultVec3f(&grip, &sHandPos);
         PlaceGuard(play, player);
         DrawSaber(play, player, sType == STAFF ? "saber_dual_1" : "saber_1", 0);
-    } else if (limbIndex == PLAYER_LIMB_L_HAND && sType == DUAL) {
-        DrawSaber(play, player, "saber_1", 1);
+    } else if (limbIndex == PLAYER_LIMB_L_HAND) {
+        Vec3f palm = { 300.0f, 0.0f, 0.0f };
+        Matrix_MultVec3f(&palm, &sLeftHand);
+        if (sType == DUAL) {
+            DrawSaber(play, player, "saber_1", 1);
+        }
     }
 }
 
@@ -3151,6 +3854,7 @@ static void Register() {
         sControl = sCamValid = sFixed = false;
         sFx.clear();
         sMarks.clear();
+        ForgetThrown();
         sLight = nullptr; // the scene threw its lights away
         sContact[0] = sContact[1] = {};
         sThrow = HELD;

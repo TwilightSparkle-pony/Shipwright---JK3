@@ -1843,6 +1843,18 @@ void SohMenu::AddMenuEnhancements() {
         .CVar(CVAR_ENHANCEMENT("JediMode.JumpLevel"))
         .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
             "How high holding jump can carry Link. 3 is the highest upgrade, 0 is an ordinary jump."));
+    AddWidget(path, "Force Speed Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.SpeedLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "How much Force Speed slows everything around Link. 3 is the highest upgrade, 0 takes the power away."));
+    AddWidget(path, "Force Push Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.PushLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "How far, wide and hard Force Push reaches. 1 only moves what Link is aiming at, 0 takes the power away."));
+    AddWidget(path, "Force Pull Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.PullLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "How far, wide and hard Force Pull reaches. 1 and 2 only move what Link is aiming at, 0 takes the power away."));
     AddWidget(path, "Climb Ladders And Vines", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("JediMode.Climb"))
         .Options(CheckboxOptions().DefaultValue(false).Tooltip(

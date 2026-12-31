@@ -2,9 +2,11 @@
 #include <map>
 #include <unordered_map>
 #include <math.h>
+#include <memory>
 
 #include "frame_interpolation.h"
 #include "soh/OTRGlobals.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 
 /*
 Frame interpolation.
@@ -187,8 +189,9 @@ bool is_recording;
 vector<Path*> current_path;
 uint32_t camera_epoch;
 uint32_t previous_camera_epoch;
-Recording current_recording;
-Recording previous_recording;
+shared_ptr<Recording> current_recording = make_shared<Recording>();
+shared_ptr<Recording> previous_recording = current_recording;
+shared_ptr<Recording> slowed_recording = current_recording; // where slowed actors were a step of theirs ago
 
 bool next_is_actor_pos_rot_matrix;
 bool has_inv_actor_mtx;
@@ -292,18 +295,41 @@ struct InterpolateCtx {
         res->z = interpolate_angle(o->z, n->z);
     }
 
-    void interpolate_branch(Path* old_path, Path* new_path) {
+    // Slowed actors glide from their own last step to this one, over however many ticks that takes.
+    void interpolate_child(Path* old_path, Path* new_path, Path* slowed_path, const void* key) {
+        if (slowed_path == nullptr || !JediMode_IsSlowed(key)) {
+            interpolate_branch(old_path, new_path, slowed_path);
+            return;
+        }
+        const float was = step;
+        step = JediMode_WorldStep(was);
+        w = 1.0f - step;
+        interpolate_branch(slowed_path, new_path, nullptr);
+        step = was;
+        w = 1.0f - step;
+    }
+
+    void interpolate_branch(Path* old_path, Path* new_path, Path* slowed_path) {
         for (auto& item : new_path->items) {
             Data& new_op = new_path->ops[item.first][item.second];
 
             if (item.first == Op::OpenChild) {
+                Path* slowed_child = nullptr;
+                if (slowed_path != nullptr) {
+                    if (auto it = slowed_path->children.find(new_op.open_child.key);
+                        it != slowed_path->children.end() && new_op.open_child.idx < it->second.size()) {
+                        slowed_child = &it->second[new_op.open_child.idx];
+                    }
+                }
                 if (auto it = old_path->children.find(new_op.open_child.key);
                     it != old_path->children.end() && new_op.open_child.idx < it->second.size()) {
-                    interpolate_branch(&it->second[new_op.open_child.idx],
-                                       &new_path->children.find(new_op.open_child.key)->second[new_op.open_child.idx]);
+                    interpolate_child(&it->second[new_op.open_child.idx],
+                                      &new_path->children.find(new_op.open_child.key)->second[new_op.open_child.idx],
+                                      slowed_child, new_op.open_child.key.first);
                 } else {
                     interpolate_branch(&new_path->children.find(new_op.open_child.key)->second[new_op.open_child.idx],
-                                       &new_path->children.find(new_op.open_child.key)->second[new_op.open_child.idx]);
+                                       &new_path->children.find(new_op.open_child.key)->second[new_op.open_child.idx],
+                                       nullptr);
                 }
                 continue;
             }
@@ -445,15 +471,19 @@ unordered_map<Mtx*, MtxF> FrameInterpolation_Interpolate(float step) {
     InterpolateCtx ctx;
     ctx.step = step;
     ctx.w = 1.0f - step;
-    ctx.interpolate_branch(&previous_recording.root_path, &current_recording.root_path);
+    ctx.interpolate_branch(&previous_recording->root_path, &current_recording->root_path,
+                           JediMode_IsSlowing() ? &slowed_recording->root_path : nullptr);
     return ctx.mtx_replacements;
 }
 
 void FrameInterpolation_StartRecord(void) {
-    previous_recording = std::move(current_recording);
-    current_recording = {};
+    previous_recording = current_recording;
+    current_recording = make_shared<Recording>();
+    if (JediMode_WorldRuns()) {
+        slowed_recording = previous_recording;
+    }
     current_path.clear();
-    current_path.push_back(&current_recording.root_path);
+    current_path.push_back(&current_recording->root_path);
     if (OTRGlobals::Instance->GetInterpolationFPS() != 20) {
         is_recording = true;
     }

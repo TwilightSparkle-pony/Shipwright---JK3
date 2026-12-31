@@ -18,6 +18,13 @@ s16 JediMode_MinimapLift(void);
 s32 JediMode_IsSaber(const ColliderInfo* weapon);
 // Sparks where a blade landed. False when it was not a blade, and the game shows its usual hit.
 s32 JediMode_HitSparks(const ColliderInfo* weapon, const Vec3f* at, s32 alive);
+// Force Speed: the world takes a step on only some ticks. BeginTick runs once the last tick's hits are settled.
+void JediMode_BeginTick(PlayState* play);
+s32 JediMode_WorldRuns(void);
+s32 JediMode_IsSlowing(void);
+// For the pictures between ticks: whether this actor or effect is slowed, and how far through its step it should be shown.
+s32 JediMode_IsSlowed(const void* key);
+f32 JediMode_WorldStep(f32 step);
 // Adds the saber's sounds to a block of the game's own, on the audio thread.
 void JediMode_MixAudio(s16* samples, u32 frames);
 // The equipment page: which column of a row is worn, picking a saber (0 single, 1 dual, 2 staff), and its picture and name.
