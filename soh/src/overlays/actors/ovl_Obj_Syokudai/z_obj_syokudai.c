@@ -7,6 +7,7 @@
 #include "z_obj_syokudai.h"
 #include "overlays/actors/ovl_En_Arrow/z_en_arrow.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_syokudai/object_syokudai.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -182,6 +183,19 @@ void ObjSyokudai_Update(Actor* thisx, PlayState* play2) {
             tipToFlame.y -= 67.0f;
             if ((SQ(tipToFlame.x) + SQ(tipToFlame.y) + SQ(tipToFlame.z)) < SQ(20.0f)) {
                 interactionType = -1;
+            }
+        } else {
+            Vec3f point;
+            s32 i;
+
+            for (i = 0; JediMode_BladePoint(i, &point); i++) {
+                Math_Vec3f_Diff(&point, &this->actor.world.pos, &tipToFlame);
+                tipToFlame.y -= 60.0f;
+                if ((SQ(tipToFlame.x) + SQ(tipToFlame.y) + SQ(tipToFlame.z)) < SQ(20.0f)) {
+                    interactionType = 1;
+                    dmgFlags = 0x20000;
+                    break;
+                }
             }
         }
         if (interactionType != 0) {

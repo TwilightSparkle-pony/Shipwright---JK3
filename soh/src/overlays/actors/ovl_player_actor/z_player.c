@@ -4568,6 +4568,8 @@ void func_80837C0C(PlayState* play, Player* this, s32 damageResponseType, f32 sp
         func_80832224(this);
 
         this->av2.actionVar2 = 20;
+    } else if (JediMode_Struck(this, damageResponseType, speed, yVelocity, yRot)) {
+        return;
     } else {
         yRot -= this->actor.shape.rot.y;
         if (this->stateFlags1 & PLAYER_STATE1_IN_WATER) {

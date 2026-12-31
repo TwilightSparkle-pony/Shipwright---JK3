@@ -772,6 +772,16 @@ s32 Player_IsBurningStickInRange(PlayState* play, Vec3f* pos, f32 xzRange, f32 y
         Math_Vec3f_Diff(&this->meleeWeaponInfo[0].tip, pos, &diff);
         return ((SQ(diff.x) + SQ(diff.z)) <= SQ(xzRange)) && (0.0f <= diff.y) && (diff.y <= yRange);
     } else {
+        Vec3f point;
+        s32 i;
+
+        for (i = 0; JediMode_BladePoint(i, &point); i++) {
+            Math_Vec3f_Diff(&point, pos, &diff);
+            if (((SQ(diff.x) + SQ(diff.z)) <= SQ(xzRange)) && (0.0f <= diff.y) && (diff.y <= yRange + 5.0f)) {
+                this->meleeWeaponInfo[0].tip = point;
+                return true;
+            }
+        }
         return false;
     }
 }

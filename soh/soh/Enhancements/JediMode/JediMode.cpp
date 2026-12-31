@@ -89,6 +89,7 @@ s32 Player_ActionHandler_3(Player* player, PlayState* play);    // mounting Epon
 s32 Player_ActionHandler_Talk(Player* player, PlayState* play); // people and signs
 s32 Player_ActionHandler_5(Player* player, PlayState* play);  // ladders, crawlspaces and pushing blocks
 void func_80838940(Player* player, LinkAnimationHeader* anim, f32 speedY, PlayState* play, u16 sfxId); // jump
+void Player_PlayVoiceSfx(Player* player, u16 sfxId);
 void Mouse_GetDelta(s32* x, s32* y);
 int16_t OTRGetRectDimensionFromRightEdge(float v);
 }
@@ -500,7 +501,7 @@ bool sJumped = false; // in the air because he jumped, not because he fell
 bool sSwim = false, sLeaving = false, sRunning = false;
 
 // Whole-body moves: one clip that also decides how he travels.
-enum Act { NO_ACT, ROLL, FLIP, WALL_RUN, WALL_UP, WALL_GRAB, ATTACK, KICK };
+enum Act { NO_ACT, ROLL, FLIP, WALL_RUN, WALL_UP, WALL_GRAB, ATTACK, KICK, DOWN };
 Act sAct = NO_ACT;
 std::string sActName;
 const Clip* sActClip = nullptr;
@@ -572,6 +573,39 @@ Quat Blend(const Quat& a, Quat b, float t, bool guard) {
 
 Vec3f Lerp(const Vec3f& a, const Vec3f& b, float t) {
     return { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t };
+}
+
+Vec3f Cross(const Vec3f& a, const Vec3f& b) {
+    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
+Vec3f Scaled(Vec3f v, float length) {
+    const float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    return n > 1e-6f ? Vec3f{ v.x / n * length, v.y / n * length, v.z / n * length } : Vec3f{ 0.0f, length, 0.0f };
+}
+
+Vec3f Add(const Vec3f& a, const Vec3f& b, float k = 1.0f) {
+    return { a.x + b.x * k, a.y + b.y * k, a.z + b.z * k };
+}
+
+float Dot(const Vec3f& a, const Vec3f& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+Quat Back(const Quat& q) {
+    return { q.w, -q.x, -q.y, -q.z };
+}
+
+Vec3f Rotated(const Quat& q, const Vec3f& v) {
+    const Quat r = Mul(Mul(q, { 0.0f, v.x, v.y, v.z }), Back(q));
+    return { r.x, r.y, r.z };
+}
+
+// The shortest turn that takes one direction to another.
+Quat Arc(const Vec3f& from, const Vec3f& to) {
+    const Vec3f a = Scaled(from, 1.0f), b = Scaled(to, 1.0f), c = Cross(a, b);
+    const float w = 1.0f + Dot(a, b), n = sqrtf(w * w + Dot(c, c));
+    return n < 1e-3f ? Quat{ 1.0f, 0.0f, 0.0f, 0.0f } : Quat{ w / n, c.x / n, c.y / n, c.z / n };
 }
 
 Pose Sample(const Clip& c, float frame) {
@@ -765,8 +799,13 @@ constexpr u32 kBusy = PLAYER_STATE1_LOADING | PLAYER_STATE1_DEAD | PLAYER_STATE1
                       PLAYER_STATE1_CLIMBING_LADDER | PLAYER_STATE1_ON_HORSE |
                       PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_IN_CUTSCENE;
 
-// Walking in or out of a place. The game moves him, but he looks the same as ever.
+// Walking in or out of a place, or waiting while the picture shows him what a switch did. The game moves him, but he looks
+// the same as ever.
 bool Passing(Player* p) {
+    static const u8 kStanding[] = { 1, 5, 7, 8, 69, 76, 77, 83 }; // waiting, looking up at something, and the like
+    if (gPlayState->csCtx.state == CS_STATE_IDLE && std::count(std::begin(kStanding), std::end(kStanding), p->csAction) != 0) {
+        return !(p->stateFlags1 & kBusy & ~PLAYER_STATE1_IN_CUTSCENE);
+    }
     return p->actionFunc == Player_Action_80845CA4 && p->csAction == 0 &&
            !(p->stateFlags1 & kBusy & ~(PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE));
 }
@@ -850,7 +889,7 @@ bool ChainAllowed() {
 }
 
 void UpdateSwing(Player* p, bool attackHeld, bool attackPressed) {
-    if (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB) {
+    if (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB || sAct == DOWN) {
         sAttackQueued = false;
         return;
     }
@@ -1002,7 +1041,7 @@ bool IsSwimAction(PlayerActionFunc f) {
 }
 
 bool WantControl(Player* p) {
-    return sActive && !sItem && sHandOver == 0 && !Busy(p) && gPlayState->msgCtx.msgMode == MSGMODE_NONE &&
+    return sActive && !sItem && sHandOver == 0 && !Busy(p) && p->csAction == 0 && gPlayState->msgCtx.msgMode == MSGMODE_NONE &&
            !(p->stateFlags1 & (PLAYER_STATE1_DAMAGED | PLAYER_STATE1_TALKING | PLAYER_STATE1_FIRST_PERSON)) &&
            (IsMoveAction(p->actionFunc) || IsSwimAction(p->actionFunc) || p->actionFunc == Player_Action_8084411C);
 }
@@ -1186,10 +1225,10 @@ int Carried(float slowest, float bias) {
     return fabsf(f) < slowest ? -1 : f > 0.0f ? 0 : 1;
 }
 
-void Launch(Player* p, float up) {
+void Launch(Player* p, float up, u16 voice = NA_SE_VO_LI_SWORD_N) {
     const float v = up * BodyScale() / 30.0f;
     if (p->actionFunc != Player_Action_8084411C) {
-        func_80838940(p, nullptr, v, gPlayState, NA_SE_VO_LI_SWORD_N);
+        func_80838940(p, nullptr, v, gPlayState, voice);
     }
     p->actor.velocity.y = v;
     sAirWay = 0;
@@ -2207,7 +2246,7 @@ void ForceThrow(Player* p, bool pull, bool ground) {
     static const float kReach[] = { 0.0f, 384.0f, 448.0f, 512.0f }, kPushCone[] = { 1.0f, 1.0f, 0.8f, 0.6f },
                        kPullCone[] = { 1.0f, 1.0f, 1.0f, 0.8f };
     const int level = PowerLevel(pull ? POWER_PULL : POWER_PUSH);
-    if (level == 0 || sCastWait > 0.0f || sHealUnlit || sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB ||
+    if (level == 0 || sCastWait > 0.0f || sHealUnlit || sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB || sAct == DOWN ||
         !SpendForce(0.0f, 15.0f)) {
         return;
     }
@@ -2329,7 +2368,7 @@ void Cast(Player* p, const char* clip, bool whole) {
 }
 
 bool TooBusy() {
-    return sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB;
+    return sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB || sAct == DOWN;
 }
 
 // Force Protect takes the edge off anything that hurts him.
@@ -2363,7 +2402,7 @@ void ForceProtect(bool ground) {
 
 // Force Heal turns the Force back into hearts, four points for each fiftieth of his full health and never past half of it.
 bool sHeal = false;
-float sHealWait = 0.0f, sHealed = 0.0f, sHealFx = 0.0f;
+float sHealWait = 0.0f, sHealed = 0.0f, sHealFx = 0.0f, sHealAge = 0.0f;
 
 void StopHeal() {
     if (!sHeal) {
@@ -2385,7 +2424,7 @@ void ForceHeal(Player* p, bool ground) {
         return;
     }
     sHeal = true;
-    sHealWait = sHealed = sHealFx = 0.0f;
+    sHealWait = sHealed = sHealFx = sHealAge = 0.0f;
     if (level == 1) { // on his knees, saber away
         Cast(p, "BOTH_FORCEHEAL_START", true);
         sHealUnlit = sLit;
@@ -2419,11 +2458,15 @@ void KeepHealing(Player* p, bool attacked, bool moved) {
         gSaveContext.health = (s16)std::min((int)gSaveContext.healthCapacity, gSaveContext.health + (int)sHealed - (int)before);
         sHealWait = level > 2 ? 50.0f : 200.0f;
     }
-    if ((sHealFx -= 50.0f) <= 0.0f) {
+    // Wide, faint clouds of blue and purple that draw in on his chest, for the first three seconds.
+    sHealAge += 50.0f;
+    if ((sHealFx -= 50.0f) <= 0.0f && sHealAge <= 3000.0f) {
         const float k = BodyUnit();
-        for (int i = 0; i < 7; i++) {
-            Emit(PUFF, i % 3 == 0 ? "fx_heal2" : "fx_heal", { p->actor.world.pos.x, p->actor.world.pos.y + 40.0f * k, p->actor.world.pos.z }, { 0, 0, 0 },
-                 0.0f, 0.0f, { 28, 36 }, { 0.1f, 0.3f }, { 0, 0 }, { 0, 0 }, { 0.1f, 0.16f }, 0.05f, { 700, 800 }, Between(0.0f, 300.0f));
+        const Vec3f& v = p->actor.velocity;
+        for (int i = 6 + (int)(Rand_ZeroOne() * 2.99f); i > 0; i--) {
+            Emit(PUFF, i % 2 == 0 ? "fx_heal2" : "fx_heal", { p->actor.world.pos.x, p->actor.world.pos.y + 44.0f * k, p->actor.world.pos.z },
+                 { v.x * 30.0f / k, 0.0f, v.z * 30.0f / k }, 0.0f, 0.0f, { 56, 72 }, { 0.1f, 0.3f }, { 0, 0 }, { 0, 0 }, { 0.04f, 0.04f },
+                 Between(0.1f, 0.2f), { 700, 800 }, Between(0.0f, 300.0f));
         }
         sHealFx = 300.0f;
     }
@@ -2451,7 +2494,8 @@ void StopZap() {
     sBolts[0].clear(), sBolts[1].clear();
     const bool burst = PowerLevel(POWER_LIGHTNING) < 2;
     if (!burst) {
-        sCast = Find(sZapBoth ? "BOTH_FORCE_2HANDEDLIGHTNING_RELEASE" : "BOTH_FORCELIGHTNING_RELEASE");
+        sCast = sZapBoth ? Find("BOTH_FORCE_2HANDEDLIGHTNING_RELEASE")
+                         : sLit && sType == DUAL ? nullptr : Find("BOTH_FORCELIGHTNING_RELEASE");
         sCastFrame = 0.0f;
     }
     sZapWait = burst ? 3000.0f : 1000.0f;
@@ -2683,7 +2727,8 @@ void Move(Player* p) {
     if (!MenuOpen() && !sFixed) {
         Mouse_GetDelta(&mx, &my);
     }
-    const bool turned = sAct == WALL_RUN || sAct == WALL_UP || sAct == WALL_GRAB || sActName == "BOTH_ROLL_STAB" ||
+    const bool down = sAct == DOWN;
+    const bool turned = down || sAct == WALL_RUN || sAct == WALL_UP || sAct == WALL_GRAB || sActName == "BOTH_ROLL_STAB" ||
                         sActName == "BOTH_JUMPFLIPSTABDOWN" || sActName == "BOTH_JUMPFLIPSLASHDOWN1";
     const Actor* target = Target(p);
     if (target != nullptr && !turned) { // locked on: he keeps facing it, so moving sideways circles it
@@ -2706,11 +2751,22 @@ void Move(Player* p) {
     sMoveR = (float)(Down(ImGuiKey_D) || Down(ImGuiKey_Period)) - (float)(Down(ImGuiKey_A) || Down(ImGuiKey_Comma));
     sWalk = Down(ImGuiKey_LeftShift) || Down(ImGuiKey_RightShift);
     sRooted = std::max(0, sRooted - 1);
-    if (sRooted > 0) {
+    if (sRooted > 0 || down) {
         sMoveF = sMoveR = 0.0f;
     }
-    const bool jump = Down(ImGuiKey_Space) && sRooted == 0, jumpPressed = jump && !sJumpHeld, crouch = Down(ImGuiKey_C);
-    const bool held = !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    if (down && Down(ImGuiKey_Space) && !sJumpHeld && sActName.rfind("BOTH_KNOCKDOWN", 0) == 0 && !sAir) {
+        // Pressing jump springs him back up with the Force, sooner the better he can jump.
+        static const float kSoonest[] = { 250.0f, 350.0f, 550.0f, 750.0f };
+        if (Left() <= kSoonest[std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3)] && sForce >= 1.0f) {
+            const std::string way = sActName == "BOTH_KNOCKDOWN3" ? "F" + std::to_string(1 + (int)(Rand_ZeroOne() * 1.99f))
+                                                                  : "B" + std::to_string(1 + (int)(Rand_ZeroOne() * 3.99f));
+            StartAct(p, DOWN, "BOTH_FORCE_GETUP_" + way);
+            PlaySound("force/jump", BODY);
+            sJumpHeld = true;
+        }
+    }
+    const bool jump = Down(ImGuiKey_Space) && sRooted == 0, jumpPressed = jump && !sJumpHeld && !down, crouch = Down(ImGuiKey_C) && !down;
+    const bool held = !down && !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool attackPressed = KeyPressed(10, held);
     const bool alt = (!MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Right)) || Down(ImGuiKey_LeftAlt) ||
                      Down(ImGuiKey_RightAlt);
@@ -2719,7 +2775,10 @@ void Move(Player* p) {
         sLit = true;
     }
 
-    if (sCast != nullptr && (sCastFrame += sCast->fps / 20.0f) >= (float)sCast->frames) {
+    // Those moves were made for an empty left hand, and lowering it swings a blade through his body. With two he goes straight
+    // back to his stance instead.
+    const bool two = sLit && sType == DUAL && (sCast == Find("BOTH_FORCEPUSH") || sCast == Find("BOTH_FORCEPULL") || sCast == Find("BOTH_FORCELIGHTNING"));
+    if (sCast != nullptr && (sCastFrame += sCast->fps / 20.0f) >= (float)sCast->frames * (two ? 0.6f : 1.0f)) {
         sCast = nullptr;
     }
     sCastHold = std::max(0, sCastHold - 1);
@@ -2728,8 +2787,10 @@ void Move(Player* p) {
     if (sAct != NO_ACT) {
         sActFrame += sActClip->fps / 20.0f;
         // A flip that is over keeps its last pose until he lands. Other moves that end in the air settle into a hanging one.
-        const bool flip = sAct == FLIP && sAir && sActName.rfind("BOTH_FLIP_", 0) == 0;
-        if (Left() <= 0.0f && !flip) {
+        const bool flip = sAir && (sAct == DOWN || (sAct == FLIP && sActName.rfind("BOTH_FLIP_", 0) == 0));
+        if (Left() <= 0.0f && sAct == DOWN && !sAir && sActName.rfind("BOTH_KNOCKDOWN", 0) == 0) {
+            StartAct(p, DOWN, "BOTH_GETUP" + sActName.substr(14));
+        } else if (Left() <= 0.0f && !flip) {
             sAirClip = sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ? "BOTH_FORCEINAIR1" : "BOTH_INAIR1";
             EndAct();
         }
@@ -2974,7 +3035,7 @@ void Move(Player* p) {
         }
     }
     UpdateThrow(p, alt);
-    const bool free = sExtend >= 1.0f && sCastHold == 0 && (sGuardWait == 0 || DefenseLevel() > 1); // a beginner's block ties him up
+    const bool free = sExtend >= 1.0f && sCastHold == 0 && (sGuardWait <= 2 || DefenseLevel() > 1); // a beginner's block ties him up
     UpdateSwing(p, held && free, attackPressed && free);
     // Five quiet seconds with no fight on, then he fidgets, if this stance has one.
     const bool quiet = sMoveF == 0 && sMoveR == 0 && !jump && !crouch && !held && !alt && speed < 1.0f && ground && !sAir &&
@@ -3122,10 +3183,14 @@ void ActionHook(Player* p, Input* input, bool* should) {
     }
     // Holding Use takes hold of blocks and enters crawlspaces. Walking into a ladder or vines climbs it, if that is on; the
     // game only starts a climb when he is moving.
+    // After letting go he does not take hold again until those keys have been let go too.
+    static bool wasOn = false;
     const bool climb = CVarGetInteger(CVAR_ENHANCEMENT("JediMode.Climb"), 0) != 0, use = (input->cur.button & BTN_A) != 0;
-    if ((p->actor.bgCheckFlags & 0x200) && !sSwim && (use || (climb && sMoveF > 0))) {
+    wasOn = wasOn && (Down(ImGuiKey_E) || Down(ImGuiKey_Enter) || Down(ImGuiKey_W) || Down(ImGuiKey_UpArrow));
+    if (!wasOn && (p->actor.bgCheckFlags & 0x200) && !sSwim && (use || (climb && sMoveF > 0))) {
         p->linearVelocity = climb ? std::max(p->linearVelocity, 1.0f) : 0.0f;
         if (Player_ActionHandler_5(p, gPlayState)) {
+            wasOn = true;
             Leave(p);
             *should = false;
             return;
@@ -3150,6 +3215,77 @@ bool Spins(const Clip* clip) {
         }
     }
     return it->second;
+}
+
+// Link's head is far bigger than the one these moves were made for, so a hand or a blade can end up inside it. The arm then
+// reaches out around his head, up and over where it can, and the blade keeps the angle it had.
+void ClearHands(Player* p) {
+    if (p->skelAnime.skeleton == nullptr) {
+        return;
+    }
+    auto joint = [&](int limb) {
+        const Vec3s& j = ((StandardLimb*)p->skelAnime.skeleton[limb - 1])->jointPos;
+        return Vec3f{ (float)j.x, (float)j.y, (float)j.z };
+    };
+    const Vec3f head = Add(joint(kHead), Rotated(sPose.rot[kHead], { 150.0f, LINK_IS_ADULT ? -330.0f : -420.0f, 0.0f }));
+    const float grow = LINK_IS_ADULT ? 1.0f : kChildScale, room = 880.0f;
+    struct Arm {
+        Quat upper, fore, hand;
+        Vec3f shoulder, elbow, wrist, by;
+    } arms[2];
+    for (int i = 0; i < 2; i++) {
+        const int l = i == 0 ? PLAYER_LIMB_R_SHOULDER : PLAYER_LIMB_L_SHOULDER;
+        Arm& a = arms[i];
+        a.upper = sPose.rot[l];
+        a.fore = Mul(a.upper, sPose.rot[l + 1]);
+        a.hand = Mul(a.fore, sPose.rot[l + 2]);
+        a.shoulder = joint(l);
+        a.elbow = Add(a.shoulder, Rotated(a.upper, joint(l + 1)));
+        a.wrist = Add(a.elbow, Rotated(a.fore, joint(l + 2)));
+        a.by = { 0.0f, 0.0f, 0.0f };
+        if ((i == 1 && sType != DUAL) || (i == 0 && sThrow != HELD)) {
+            continue;
+        }
+        const Hilt& h = sHilts[sType == STAFF ? "saber_dual_1" : "saber_1"];
+        const Vec3f grip = Add(a.wrist, Rotated(a.hand, { 0.0f, LINK_IS_ADULT ? 300.0f : 200.0f, 0.0f }));
+        const Vec3f way = Rotated(Mul(a.hand, sPose.blade[i]), { 1.0f, 0.0f, 0.0f });
+        const float ahead = (h.blade1 + h.length * sExtend) * grow, behind = h.blade2 != 0.0f ? -ahead : 0.0f;
+        for (int n = 0; n < 4; n++) {
+            const Vec3f at = Add(grip, a.by);
+            const float t = std::clamp(Dot(Add(head, at, -1.0f), way), behind, ahead);
+            const Vec3f off = Add(Add(at, way, t), head, -1.0f);
+            const float d = sqrtf(Dot(off, off));
+            if (d >= room - 1.0f) {
+                break;
+            }
+            const float over = off.x > -0.4f * room ? 0.6f : 0.0f;
+            const Vec3f to = Scaled({ off.x / room + over, off.y / room, off.z / room }, 1.0f);
+            const float along = Dot(off, to);
+            a.by = Add(a.by, to, sqrtf(along * along + room * room - d * d) - along);
+        }
+    }
+    const Vec3f apart = Add(arms[0].wrist, arms[1].wrist, -1.0f);
+    if (sType != DUAL && Dot(apart, apart) < 700.0f * 700.0f) {
+        arms[1].by = arms[0].by; // both hands on one hilt
+    }
+    for (int i = 0; i < 2; i++) {
+        const int l = i == 0 ? PLAYER_LIMB_R_SHOULDER : PLAYER_LIMB_L_SHOULDER;
+        const Arm& a = arms[i];
+        if (Dot(a.by, a.by) < 1.0f) {
+            continue;
+        }
+        const Vec3f one = Add(a.elbow, a.shoulder, -1.0f), two = Add(a.wrist, a.elbow, -1.0f);
+        const float u = sqrtf(Dot(one, one)), f = sqrtf(Dot(two, two));
+        const Vec3f reach = Add(Add(a.wrist, a.by), a.shoulder, -1.0f), dir = Scaled(reach, 1.0f);
+        const float len = std::clamp(sqrtf(Dot(reach, reach)), fabsf(u - f) + 20.0f, (u + f) * 0.995f);
+        const float along = (u * u + len * len - f * f) / (2.0f * len), out = sqrtf(std::max(0.0f, u * u - along * along));
+        const Vec3f bend = Scaled(Add(one, dir, -Dot(one, dir)), 1.0f);
+        const Vec3f elbow = Add(Scaled(dir, along), bend, out), fore = Add(Scaled(dir, len), elbow, -1.0f);
+        const Quat newUpper = Mul(Arc(one, elbow), a.upper), newFore = Mul(Arc(two, fore), a.fore);
+        sPose.rot[l] = newUpper;
+        sPose.rot[l + 1] = Mul(Back(newUpper), newFore);
+        sPose.rot[l + 2] = Mul(Back(newFore), a.hand);
+    }
 }
 
 void PickLegs(Player* p) {
@@ -3231,7 +3367,7 @@ void PickLegs(Player* p) {
 }
 
 void PickTorso(Player* p) {
-    if (sControl && (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB)) {
+    if (sControl && (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB || sAct == DOWN)) {
         Play(sTorso, sActClip, sActFrame, kQuickFade);
         Finish(sTorso, false);
         return;
@@ -3270,6 +3406,12 @@ void PutAwayOldGear(Player* p) {
     }
     if (p->currentShield != PLAYER_SHIELD_NONE) {
         p->currentShield = PLAYER_SHIELD_NONE;
+    }
+    for (int i = 1; i < (int)ARRAY_COUNT(gSaveContext.equips.buttonItems); i++) { // he can carry sticks, but not hold one
+        if (gSaveContext.equips.buttonItems[i] == ITEM_STICK) {
+            gSaveContext.equips.buttonItems[i] = ITEM_NONE;
+            gSaveContext.equips.cButtonSlots[i - 1] = SLOT_NONE;
+        }
     }
     if (CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD) == EQUIP_VALUE_SWORD_KOKIRI && !CHECK_OWNED_EQUIP(EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_KOKIRI)) {
         Inventory_ChangeEquipment(EQUIP_TYPE_SWORD, EQUIP_VALUE_SWORD_NONE);
@@ -3506,14 +3648,26 @@ void Update() {
     std::copy(sTorso.out.rot + kUpper, sTorso.out.rot + kLimbs, sPose.rot + kUpper);
     std::copy(sTorso.out.blade, sTorso.out.blade + 2, sPose.blade);
     if (sControl) {
-        // His spine hangs off whatever his hips are doing, so a swing on the run leans and sways with the run, and one in the
-        // middle of a flip turns over with him.
-        const Quat& was = sTorso.out.rot[2];
-        const Quat over = Mul(sLegs.out.rot[2], { was.w, -was.x, -was.y, -was.z });
+        // Academy takes the hips' own motion back out of the spine, so a swing is the same whatever his legs are doing. Only in
+        // a flip or a spin does the rest of him go along with his hips.
+        static float carry = 0.0f;
+        const bool goes = sAct == FLIP || sAct == WALL_RUN || Spins(sLegs.clip) || Spins(sTorso.clip);
+        Math_StepToF(&carry, goes ? 1.0f : 0.0f, 0.34f);
+        const Quat over = Blend({ 1.0f, 0.0f, 0.0f, 0.0f }, Mul(sLegs.out.rot[2], Back(sTorso.out.rot[2])), carry, false);
         const Quat chest = sPose.rot[kUpper], now = Mul(over, chest);
-        // His eyes stay on what he is doing, though, so his head keeps the way it had before.
-        sPose.rot[kHead] = Mul(Mul({ now.w, -now.x, -now.y, -now.z }, chest), sPose.rot[kHead]);
+        // His head keeps looking where the swing has it looking, as far as his neck lets it.
+        const Quat ahead = { sqrtf(0.5f), 0.0f, 0.0f, sqrtf(0.5f) };
+        Quat h = Mul(Mul(Mul({ now.w, -now.x, -now.y, -now.z }, chest), sPose.rot[kHead]), { ahead.w, 0.0f, 0.0f, -ahead.z });
+        if (h.w < 0.0f) {
+            h = { -h.w, -h.x, -h.y, -h.z };
+        }
+        const float pi = 3.14159265f, most = 0.9f, off = 2.0f * acosf(std::min(h.w, 1.0f));
+        if (off > most) {
+            const float to = most * (pi - off) / (pi - most) * 0.5f, k = sinf(to) / sinf(off * 0.5f);
+            h = { cosf(to), h.x * k, h.y * k, h.z * k };
+        }
         sPose.rot[kUpper] = now;
+        sPose.rot[kHead] = Mul(h, ahead);
     }
     if (sControl && sIdleClip != nullptr && sLit && strcmp(Stance(), "BOTH_STAND2") != 0) {
         const Pose rest = Sample(*sIdleClip, 0.0f), now = Sample(*sIdleClip, sIdleFrame);
@@ -3528,6 +3682,9 @@ void Update() {
         const float turn = (sMoveF == 0 ? 45.0f : 22.0f) * (sMoveR < 0 ? 1.0f : -1.0f) * (sMoveF < 0 ? -1.0f : 1.0f);
         const float half = turn * (3.14159265f / 360.0f);
         sPose.rot[2] = Mul({ cosf(half), 0.0f, sinf(half), 0.0f }, sPose.rot[2]);
+    }
+    if (sLit && sExtend > 0.0f) {
+        ClearHands(p);
     }
     sPoseValid = true;
     KeepGhost(p);
@@ -3679,15 +3836,6 @@ void DrawRibbon(GraphicsContext* gfxCtx, Gfx*& g, const Tex& t, const Row* rows,
     }
 }
 
-Vec3f Cross(const Vec3f& a, const Vec3f& b) {
-    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
-}
-
-Vec3f Scaled(Vec3f v, float length) {
-    const float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-    return n > 1e-6f ? Vec3f{ v.x / n * length, v.y / n * length, v.z / n * length } : Vec3f{ 0.0f, length, 0.0f };
-}
-
 // Academy strings some twenty soft glows along the blade, adding their light together, and lays a white-hot core over them.
 // Added light cannot be drawn here, so the glows were summed up beforehand into one picture: a rounded end that runs into
 // the blade's even middle.
@@ -3759,6 +3907,13 @@ void HitWithBlade(PlayState* play, Player* p, int slot, Vec3f base, Vec3f tip) {
     func_80090480(play, quad, &p->meleeWeaponInfo[1 + slot], &tip, &base);
 }
 
+// Where each blade is and was a tick ago, for what it sets alight.
+struct Edge {
+    Vec3f base, tip, wasBase, wasTip;
+    u32 frame;
+};
+Edge sEdges[2];
+
 void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, float length, int slot) {
     Vec3f a = { start, 0, 0 }, b = { start + dir * length, 0, 0 }, wa, wb;
     Matrix_MultVec3f(&a, &wa);
@@ -3813,6 +3968,10 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
         if (slot == 0) {
             sBladeMiddle = Lerp(wa, wb, 0.5f);
         }
+    }
+    if (Edge& e = sEdges[slot]; e.frame != play->gameplayFrames) {
+        const bool fresh = e.frame + 1 != play->gameplayFrames;
+        e = { wa, wb, fresh ? wa : e.base, fresh ? wb : e.tip, play->gameplayFrames };
     }
     if (sControl && (slot == 0 && sThrow != HELD ? true : sPhase == SWING || sAct == ATTACK)) {
         b = { start + dir * length, 0, 0 };
@@ -4433,6 +4592,69 @@ extern "C" s32 JediMode_Hurt(s32 damage) {
     }
     PlaySound("force/protecthit");
     return (s32)ceilf((float)damage * kThrough[PowerLevel(POWER_PROTECT)]);
+}
+
+// The game has worked out that something hurt him, and taken his health for it. Kind is its own: 1 and 2 throw him on his back
+// or knock him off his feet a little. As Academy has it, he flinches and moves on, and only a mighty blow lays him out.
+extern "C" s32 JediMode_Struck(Player* p, s32 kind, f32 speed, f32 up, s16 yaw) {
+    if (!sControl || gPlayState == nullptr || p != GET_PLAYER(gPlayState) || sSwim) {
+        return false;
+    }
+    const int damage = p->actor.colChkInfo.damage;
+    if (sProtect && PowerLevel(POWER_PROTECT) == 3) { // it hurts a little, but he does not budge
+        return true;
+    }
+    const float away = (float)yaw * (3.14159265f / 32768.0f);
+    auto shove = [&](float by) {
+        sVelX += sinf(away) * by;
+        sVelZ += cosf(away) * by;
+    };
+    const bool spinning = sAct == ATTACK || sAct == FLIP || sAct == ROLL || (sPhase == SWING && sSwing != nullptr && (Spins(sSwing) || (sType == SINGLE && sStyle == 3)));
+    if (sAct == DOWN) {
+        return true;
+    }
+    if (kind == PLAYER_HIT_RESPONSE_KNOCKBACK_LARGE && sAct != FLIP && sAct != ROLL) {
+        StopZap();
+        StopHeal();
+        sCast = nullptr;
+        EndAct();
+        const s16 off = yaw - ToBinang(sYaw);
+        StartAct(p, DOWN, sCrouch ? "BOTH_KNOCKDOWN4" : std::abs((int)off) < 0x4000 ? "BOTH_KNOCKDOWN3" : "BOTH_KNOCKDOWN1");
+        sVelX = sVelZ = 0.0f;
+        shove(std::max(speed, 4.0f) * 30.0f / BodyScale());
+        Launch(p, 0.0f, NA_SE_VO_LI_FALL_L);
+        sAirClip = "BOTH_INAIR1";
+        p->actor.velocity.y = up;
+        p->actor.bgCheckFlags &= ~1;
+        p->invincibilityTimer = std::max<s8>(p->invincibilityTimer, 60);
+        return true;
+    }
+    Player_PlayVoiceSfx(p, NA_SE_VO_LI_DAMAGE_S);
+    shove(damage < 5 && kind != PLAYER_HIT_RESPONSE_KNOCKBACK_SMALL ? 60.0f : 200.0f);
+    if (!spinning && !sZap && sThrow == HELD && sAct == NO_ACT) {
+        StopSwing(p);
+        sCast = Find(Rand_ZeroOne() < 0.5f ? "BOTH_PAIN2" : "BOTH_PAIN3");
+        sCastFrame = 0.0f;
+        sCastHold = sCast != nullptr ? sCast->frames * 20 / (int)sCast->fps : 0;
+        sCastLegs = !sAir && !sCrouch && !sRunning;
+    }
+    return true;
+}
+
+// Points along his blades and everywhere they have been since the last tick. A blade is as hot as any flame.
+extern "C" s32 JediMode_BladePoint(s32 i, Vec3f* out) {
+    constexpr int kAlong = 8, kPast = 4;
+    if (!sControl || sExtend < 1.0f || i >= kAlong * kPast * 2) {
+        return false;
+    }
+    const Edge& e = sEdges[i / (kAlong * kPast)];
+    if (gPlayState->gameplayFrames - e.frame > 1) {
+        *out = { 0.0f, -32000.0f, 0.0f };
+        return true;
+    }
+    const float t = (float)(i % kAlong) / (float)(kAlong - 1), was = (float)(i / kAlong % kPast) / (float)kPast;
+    *out = Lerp(Lerp(e.tip, e.base, t), Lerp(e.wasTip, e.wasBase, t), was);
+    return true;
 }
 
 extern "C" s32 JediMode_Smashed(const Actor* actor) {

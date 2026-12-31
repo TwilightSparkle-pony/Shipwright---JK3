@@ -20,6 +20,10 @@ s32 JediMode_IsSaber(const ColliderInfo* weapon);
 s32 JediMode_Cuts(const ColliderInfo* weapon, const ColliderInfo* struck);
 // What is left of a hurt while Force Protect is up.
 s32 JediMode_Hurt(s32 damage);
+// Takes over what a hurt does to him. False leaves it to the game.
+s32 JediMode_Struck(Player* player, s32 response, f32 speed, f32 up, s16 yaw);
+// Points along his blades, for lighting things: false once there are no more.
+s32 JediMode_BladePoint(s32 i, Vec3f* out);
 s32 JediMode_Smashed(const Actor* actor);
 s32 JediMode_CutOpen(const Collider* struck);
 // Sparks where a blade landed. False when it was not a blade, and the game shows its usual hit.

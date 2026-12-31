@@ -6,6 +6,7 @@
 
 #include "z_bg_ydan_sp.h"
 #include "objects/object_ydan_objects/object_ydan_objects.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "soh/ResourceManagerHelpers.h"
 
 #define FLAGS 0
@@ -409,6 +410,19 @@ void BgYdanSp_WallWebIdle(BgYdanSp* this, PlayState* play) {
             OnePointCutscene_Init(play, 3020, 40, &this->dyna.actor, CAM_ID_MAIN);
             Math_Vec3f_Copy(&this->dyna.actor.home.pos, &player->meleeWeaponInfo[0].tip);
             BgYdanSp_BurnWeb(this, play);
+        }
+    } else {
+        Vec3f point;
+        s32 i;
+
+        for (i = 0; JediMode_BladePoint(i, &point); i++) {
+            Actor_WorldToActorCoords(&this->dyna.actor, &sp30, &point);
+            if (fabsf(sp30.x) < 100.0f && fabsf(sp30.z) < 10.0f && sp30.y > -5.0f && sp30.y < 200.0f) {
+                OnePointCutscene_Init(play, 3020, 40, &this->dyna.actor, CAM_ID_MAIN);
+                Math_Vec3f_Copy(&this->dyna.actor.home.pos, &point);
+                BgYdanSp_BurnWeb(this, play);
+                break;
+            }
         }
     }
     CollisionCheck_SetAC(play, &play->colChkCtx, &this->trisCollider.base);

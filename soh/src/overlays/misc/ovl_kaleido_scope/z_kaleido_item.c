@@ -8,6 +8,7 @@
 #include "soh/OTRGlobals.h"
 
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 
 u8 gAmmoItems[] = {
@@ -679,7 +680,7 @@ void KaleidoScope_DrawItemSelect(PlayState* play) {
                     }
                     if (CHECK_BTN_ANY(input->press.button, buttonsToCheck)) {
                         if (CHECK_AGE_REQ_SLOT(cursorSlot) && (cursorItem != ITEM_SOLD_OUT) &&
-                            (cursorItem != ITEM_NONE)) {
+                            (cursorItem != ITEM_NONE) && !(JediMode_IsActive() && (cursorItem == ITEM_STICK))) {
                             if (GameInteractor_Should(VB_EQUIP_ITEM_TO_C_BUTTON, true, play, cursorSlot, cursorItem)) {
                                 KaleidoScope_SetupItemEquip(play, cursorItem, cursorSlot,
                                                             pauseCtx->itemVtx[index].v.ob[0] * 10,
