@@ -1,4 +1,5 @@
 #include "global.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "vt.h"
 #include "textures/parameter_static/parameter_static.h"
 #include "soh/OTRGlobals.h"
@@ -194,6 +195,7 @@ void MapMark_DrawForDungeon(PlayState* play) {
                     rectLeft = PosX_Minimap_ori;
                     rectTop = PosY_Minimap_ori;
                 }
+                rectTop -= JediMode_MinimapLift();
 
                 gDPPipeSync(OVERLAY_DISP++);
 

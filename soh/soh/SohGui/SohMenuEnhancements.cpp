@@ -1831,6 +1831,10 @@ void SohMenu::AddMenuEnhancements() {
     AddSidebarEntry("Enhancements", path.sidebarName, 3);
     path.column = SECTION_COLUMN_1;
 
+    AddWidget(path, "Jedi Mode", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("JediMode.Enabled"))
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
+            "Link moves and fights with lightsabers. Turn this off to play as he normally does."));
     AddWidget(path, "Camera Distance: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
         .CVar(CVAR_ENHANCEMENT("JediMode.CameraDistance"))
         .Options(FloatSliderOptions().Min(0.5f).Max(3.0f).DefaultValue(1.25f).Format("%.2fx").Tooltip(

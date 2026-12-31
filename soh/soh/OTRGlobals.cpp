@@ -116,7 +116,7 @@
 #include "soh/config/ConfigUpdaters.h"
 #include "soh/ShipInit.hpp"
 #include "soh/SohGui/SohModals.h"
-extern "C" s32 JediMode_OwnsTabKey(void);
+extern "C" s32 JediMode_IsActive(void);
 
 #ifdef _MSC_VER
 #define strdup _strdup
@@ -1780,7 +1780,7 @@ extern "C" void Graph_StartFrame() {
         }
 #endif
         case KbScancode::LUS_KB_TAB: {
-            if (CVarGetInteger(CVAR_SETTING("Mods.AlternateAssetsHotkey"), 1) && !JediMode_OwnsTabKey()) {
+            if (CVarGetInteger(CVAR_SETTING("Mods.AlternateAssetsHotkey"), 1) && !JediMode_IsActive()) {
                 CVarSetInteger(CVAR_SETTING("AltAssets"), !CVarGetInteger(CVAR_SETTING("AltAssets"), 1));
             }
             break;

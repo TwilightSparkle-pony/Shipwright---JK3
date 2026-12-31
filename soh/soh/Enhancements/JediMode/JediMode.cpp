@@ -1,13 +1,13 @@
-// Jedi Mode: keyboard-only energy blade stances for Link.
+// Jedi Mode: keyboard and mouse only. Link moves and fights by Jedi Academy's rules instead of his own.
 // All art and motion is read from jedilink.pak, which each player builds from their own files. Nothing is bundled here.
-//   1 draw / put away, 2 blade type (single, dual, staff), 3 blade color
-//   Blade out: mouse look, WASD, Shift walk, Space jump (hold to go higher), C crouch, left mouse or Ctrl swing,
-//   right mouse or Alt throws the blade (kicks with the staff), L or middle mouse changes style, R or Enter is the game's own A button, Tab or M opens the pause menu.
+//   1 blade on / off (or puts an item away), 2 blade type (single, dual, staff), 3 blade color
+//   H J L U are the C buttons (left, down, right, up), E or Enter is the game's own A button, Tab or M opens the pause menu
+//   mouse look, WASD, Shift walk, Space jump (hold to go higher), C crouch (roll when running)
+//   left mouse swing, Ctrl target, right mouse or Alt throws the blade (kicks with the staff), middle mouse changes style
 #include "JediMode.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
 #include "soh/frame_interpolation.h"
-#include "soh/Notification/Notification.h"
 #include "soh/cvar_prefixes.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/Context.h>
@@ -47,9 +47,21 @@ void Player_Action_808423EC(Player* player, PlayState* play);
 void Player_Action_8084251C(Player* player, PlayState* play);
 void Player_Action_8084279C(Player* player, PlayState* play);
 void Player_Action_8084411C(Player* player, PlayState* play); // in the air
+void Player_Action_8084D610(Player* player, PlayState* play); // these six are swimming
+void Player_Action_8084D7C4(Player* player, PlayState* play);
+void Player_Action_8084D84C(Player* player, PlayState* play);
+void Player_Action_8084DAB4(Player* player, PlayState* play);
+void Player_Action_8084DC48(Player* player, PlayState* play);
+void Player_Action_8084E1EC(Player* player, PlayState* play);
 void func_80839F90(Player* player, PlayState* play);          // stand still
+s32 Player_ActionHandler_1(Player* player, PlayState* play);    // doors
+s32 Player_ActionHandler_2(Player* player, PlayState* play);    // chests, and lifting things
+s32 Player_ActionHandler_3(Player* player, PlayState* play);    // mounting Epona
+s32 Player_ActionHandler_Talk(Player* player, PlayState* play); // people and signs
+s32 Player_ActionHandler_5(Player* player, PlayState* play);  // ladders, crawlspaces and pushing blocks
 void func_80838940(Player* player, LinkAnimationHeader* anim, f32 speedY, PlayState* play, u16 sfxId); // jump
 void Mouse_GetDelta(s32* x, s32* y);
+int16_t OTRGetRectDimensionFromRightEdge(float v);
 }
 
 namespace {
@@ -87,6 +99,7 @@ std::unordered_map<std::string, Clip> sClips;
 std::unordered_map<std::string, Tex> sTex;
 std::unordered_map<std::string, Hilt> sHilts;
 bool sLoaded = false;
+int sHandOver = 0; // ticks the game gets to take an item out by itself
 
 enum BladeType { SINGLE, DUAL, STAFF, BLADE_TYPE_MAX };
 const char* const kStance[] = { "BOTH_STAND2", "BOTH_SABERDUAL_STANCE", "BOTH_SABERSTAFF_STANCE" };
@@ -96,11 +109,12 @@ const char* const kWalkBack[] = { "BOTH_WALKBACK2", "BOTH_WALKBACK_DUAL", "BOTH_
 const char* const kRunBack[] = { "BOTH_RUNBACK2", "BOTH_RUNBACK2", "BOTH_RUNBACK2" };
 const char* const kColors[] = { "blue", "green", "red", "yellow", "orange", "purple" };
 
-bool sActive = false;
+bool sActive = false; // Jedi Mode is switched on
+bool sLit = true;     // the blade is meant to be out
+bool sItem = false;   // one of the game's own items is in his hands
 int sType = SINGLE;
 int sColor = 0;
 float sExtend = 0.0f; // 0 = blade in, 1 = fully out
-int sItemGrace = 0;
 Pose sPose;
 bool sPoseValid = false;
 bool sKeyWas[32];
@@ -119,7 +133,7 @@ Track sLegs, sTorso;
 enum Side { BR, R, TR, T, TL, L, BL, B, SIDE_MAX };
 const char* const kSide[] = { "BR", "_R", "TR", "T_", "TL", "_L", "BL", "B_" };
 const Side kSwingEnd[] = { TL, L, BL, B, BR, Side::R, TR, B }; // by start side
-enum Phase { READY, WINDUP, SWING, LINK, RECOVER, KICK, PARRY };
+enum Phase { READY, WINDUP, SWING, LINK, RECOVER, PARRY };
 Phase sPhase = READY;
 Side sFrom = Side::R;
 int sChain = 0;
@@ -139,6 +153,21 @@ bool sWalk = false, sCrouch = false, sAir = false, sJumpHeld = false;
 float sJumpStartY = 0.0f;
 int sLand = 0;
 const char* sAirClip = "BOTH_JUMP1";
+const char* sLandClip = "BOTH_LAND1";
+int sAirTicks = 0;
+float sFallSpeed = 0.0f;
+bool sSlowFall = false; // acrobatics hang in the air at half gravity and cannot be steered
+bool sForced = false, sFlipped = false;
+bool sJumped = false; // in the air because he jumped, not because he fell
+bool sSwim = false, sLeaving = false, sRunning = false;
+
+// Whole-body moves: one clip that also decides how he travels.
+enum Act { NO_ACT, ROLL, FLIP, WALL_RUN, WALL_UP, WALL_GRAB, ATTACK, KICK };
+Act sAct = NO_ACT;
+std::string sActName;
+const Clip* sActClip = nullptr;
+float sActFrame = 0.0f, sActYaw = 0.0f;
+float sActF = 0.0f, sActR = 0.0f;
 
 bool sCamValid = false;
 Vec3f sCamTarget, sCamEye;
@@ -368,10 +397,10 @@ bool Down(ImGuiKey key) {
 
 constexpr u32 kBusy = PLAYER_STATE1_LOADING | PLAYER_STATE1_DEAD | PLAYER_STATE1_GETTING_ITEM |
                       PLAYER_STATE1_CARRYING_ACTOR | PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE |
-                      PLAYER_STATE1_CLIMBING_LADDER | PLAYER_STATE1_ON_HORSE | PLAYER_STATE1_IN_WATER |
+                      PLAYER_STATE1_CLIMBING_LADDER | PLAYER_STATE1_ON_HORSE |
                       PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_IN_CUTSCENE;
 
-// The blade stays hidden here and Link behaves exactly as normal.
+// The saber stays hidden here and the game moves Link itself.
 bool Busy(Player* p) {
     return (p->stateFlags1 & kBusy) || p->csAction != 0 || (p->stateFlags2 & PLAYER_STATE2_CRAWLING);
 }
@@ -390,6 +419,9 @@ int StyleGroup() {
 }
 
 const char* Stance() {
+    if (!sLit) {
+        return "BOTH_STAND1";
+    }
     if (sType != SINGLE) {
         return kStance[sType];
     }
@@ -431,7 +463,7 @@ void StartSwing(Player* p) {
 }
 
 bool Swinging() {
-    return sPhase != READY && sPhase != PARRY;
+    return (sPhase != READY && sPhase != PARRY) || sAct == ROLL || sAct == ATTACK || sAct == KICK;
 }
 
 bool ChainAllowed() {
@@ -442,6 +474,10 @@ bool ChainAllowed() {
 }
 
 void UpdateSwing(Player* p, bool attackHeld, bool attackPressed) {
+    if (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB) {
+        sAttackQueued = false;
+        return;
+    }
     sAttackQueued = attackHeld || (sAttackQueued && sPhase != READY) || attackPressed;
     if (sThrow != HELD && sType != DUAL) { // empty handed until it comes back
         sAttackQueued = false;
@@ -499,6 +535,7 @@ float BodyScale() {
 }
 
 bool CameraLine(Vec3f from, Vec3f to, Vec3f* out);
+Actor* Target(Player* p);
 
 // The thrown blade flies to where the camera points, waits there while the button is held, then comes home.
 void UpdateThrow(Player* p, bool held) {
@@ -515,6 +552,9 @@ void UpdateThrow(Player* p, bool held) {
         const Vec3f eye = { p->actor.world.pos.x, p->actor.world.pos.y + 45.0f * k, p->actor.world.pos.z };
         const float reach = 400.0f * kUnit;
         goal = { eye.x + sinf(yaw) * cosf(pitch) * reach, eye.y - sinf(pitch) * reach, eye.z + cosf(yaw) * cosf(pitch) * reach };
+    }
+    if (const Actor* target = Target(p); target != nullptr && sThrow == AWAY) {
+        goal = target->focus.pos;
     }
     const Vec3f d = { goal.x - sThrowPos.x, goal.y - sThrowPos.y, goal.z - sThrowPos.z };
     const float dist = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
@@ -571,10 +611,15 @@ bool IsMoveAction(PlayerActionFunc f) {
            f == Player_Action_8084251C || f == Player_Action_8084279C;
 }
 
+bool IsSwimAction(PlayerActionFunc f) {
+    return f == Player_Action_8084D610 || f == Player_Action_8084D7C4 || f == Player_Action_8084D84C ||
+           f == Player_Action_8084DAB4 || f == Player_Action_8084DC48 || f == Player_Action_8084E1EC;
+}
+
 bool WantControl(Player* p) {
-    return sActive && !Busy(p) && gPlayState->msgCtx.msgMode == MSGMODE_NONE &&
+    return sActive && !sItem && sHandOver == 0 && !Busy(p) && gPlayState->msgCtx.msgMode == MSGMODE_NONE &&
            !(p->stateFlags1 & (PLAYER_STATE1_DAMAGED | PLAYER_STATE1_TALKING | PLAYER_STATE1_FIRST_PERSON)) &&
-           (IsMoveAction(p->actionFunc) || p->actionFunc == Player_Action_8084411C);
+           (IsMoveAction(p->actionFunc) || IsSwimAction(p->actionFunc) || p->actionFunc == Player_Action_8084411C);
 }
 
 void Capture(bool on) {
@@ -585,154 +630,751 @@ void Capture(bool on) {
     }
 }
 
-// Runs before the game reads its buttons, so Space jumps instead of pausing and C crouches instead of drawing a sword.
+// Runs before the game reads its buttons, so Space jumps instead of pausing and Link never reaches for his sword.
 void FilterInput() {
     Capture(sControl && sActive && !sFixed && gPlayState != nullptr && gPlayState->pauseCtx.state == 0 && !MenuOpen());
     if (gPlayState == nullptr || !sActive) {
         return;
     }
+    Input* in = &gPlayState->state.input[0];
     const bool pause = KeyPressed(8, ImGui::IsKeyDown(ImGuiKey_Tab) || ImGui::IsKeyDown(ImGuiKey_M));
     if (gPlayState->pauseCtx.state != 0) {
         if (pause) { // the key that opened the menu closes it too
-            gPlayState->state.input[0].press.button |= BTN_START;
+            in->press.button |= BTN_START;
         }
         return;
     }
-    if (!sControl) {
+    if (gPlayState->msgCtx.msgMode != MSGMODE_NONE) { // reading, or playing the ocarina, where every button is a note
+        const u8 mode = gPlayState->msgCtx.msgMode;
+        const bool ocarina = mode >= MSGMODE_OCARINA_STARTING && mode < MSGMODE_TEXT_AWAIT_NEXT;
+        if (KeyPressed(16, Down(ImGuiKey_E) || Down(ImGuiKey_Enter)) && !ocarina) {
+            in->press.button |= BTN_A;
+        }
+        if (KeyPressed(21, Down(ImGuiKey_1))) {
+            in->press.button |= BTN_B;
+            sKeyWas[0] = true; // stopping should not also switch the blade
+        }
         return;
     }
-    const bool use = Down(ImGuiKey_R) || Down(ImGuiKey_Enter);
-    const bool usePressed = KeyPressed(9, use);
-    Input* in = &gPlayState->state.input[0];
-    in->cur.button = in->press.button = in->rel.button = 0;
-    in->cur.stick_x = in->cur.stick_y = in->rel.stick_x = in->rel.stick_y = 0;
+    if (sControl) {
+        in->cur.button = in->press.button = in->rel.button = 0;
+        in->cur.stick_x = in->cur.stick_y = in->rel.stick_x = in->rel.stick_y = 0;
+    } else {
+        if (Down(ImGuiKey_Space)) {
+            in->cur.button &= ~BTN_START;
+            in->press.button &= ~BTN_START;
+        }
+        const u8 b = gSaveContext.equips.buttonItems[0];
+        if (b == ITEM_NONE || b == ITEM_SWORD_KNIFE || (b >= ITEM_SWORD_KOKIRI && b <= ITEM_SWORD_BGS)) {
+            in->cur.button &= ~BTN_B;
+            in->press.button &= ~BTN_B;
+        }
+    }
+    const struct {
+        bool down;
+        u16 button;
+    } keys[] = { { Down(ImGuiKey_E) || Down(ImGuiKey_Enter), BTN_A }, { Down(ImGuiKey_H), BTN_CLEFT },
+                 { Down(ImGuiKey_J), BTN_CDOWN },                    { Down(ImGuiKey_L), BTN_CRIGHT },
+                 { Down(ImGuiKey_U), BTN_CUP } };
+    // Two of these keys already mean something else to the game.
+    const u16 clash = (Down(ImGuiKey_H) ? BTN_DRIGHT : 0) | (Down(ImGuiKey_E) ? BTN_L : 0);
+    in->cur.button &= ~clash;
+    in->press.button &= ~clash;
+    for (int i = 0; i < 5; i++) {
+        const bool pressed = KeyPressed(16 + i, keys[i].down);
+        in->cur.button |= keys[i].down ? keys[i].button : 0;
+        in->press.button |= pressed ? keys[i].button : 0;
+    }
+    const bool target = Down(ImGuiKey_LeftCtrl) || Down(ImGuiKey_RightCtrl);
+    in->cur.button |= target ? BTN_Z : 0;
+    in->press.button |= KeyPressed(22, target) ? BTN_Z : 0;
     if (pause) {
         in->press.button |= BTN_START;
     }
-    if (use) {
-        in->cur.button |= BTN_A;
+}
+
+// What he is locked onto, if anything.
+Actor* Target(Player* p) {
+    return p->focusActor != nullptr && p->focusActor->update != nullptr ? p->focusActor : nullptr;
+}
+
+// These leave his feet free to walk while the arms do the work.
+bool ArmsOnlyName(const std::string& n) {
+    return n == "BOTH_A1_SPECIAL" || n == "BOTH_SPINATTACK6" || n == "BOTH_SPINATTACK7";
+}
+
+float Elapsed() { // milliseconds into the current whole-body move
+    return sActClip == nullptr ? 0.0f : sActFrame / sActClip->fps * 1000.0f;
+}
+
+float Left() {
+    return sActClip == nullptr ? 0.0f : (float)sActClip->frames / sActClip->fps * 1000.0f - Elapsed();
+}
+
+void EndAct() {
+    sAct = NO_ACT;
+    sActClip = nullptr;
+    sActName.clear();
+}
+
+bool StartAct(Player* p, Act act, const std::string& name) {
+    const Clip* clip = Find(name);
+    if (clip == nullptr) {
+        return false;
     }
-    if (usePressed) {
-        in->press.button |= BTN_A;
+    if (act != FLIP && act != WALL_RUN) { // flips and wall runs can be swung through
+        StopSwing(p);
+    }
+    p->meleeWeaponInfo[1].active = p->meleeWeaponInfo[2].active = 0;
+    sAct = act;
+    sActName = name;
+    sActClip = clip;
+    sActFrame = 0.0f;
+    sActYaw = sYaw;
+    sActF = sMoveF;
+    sActR = sMoveR;
+    sLand = 0;
+    return true;
+}
+
+float BodyUnit() {
+    return LINK_IS_ADULT ? kUnit : kUnit * 0.68f;
+}
+
+// Is there something solid this way, and which way does it face?
+bool Wall(Player* p, float dx, float dz, float reach, Vec3f* normal, float height = 40.0f) {
+    const float k = BodyUnit(), d = (20.0f + reach) * k;
+    Vec3f a = { p->actor.world.pos.x, p->actor.world.pos.y + height * k, p->actor.world.pos.z };
+    Vec3f b = { a.x + dx * d, a.y, a.z + dz * d }, hit;
+    CollisionPoly* poly = nullptr;
+    s32 bgId = 0;
+    if (!BgCheck_EntityLineTest1(&gPlayState->colCtx, &a, &b, &hit, &poly, true, false, false, true, &bgId) ||
+        poly == nullptr) {
+        return false;
+    }
+    *normal = { COLPOLY_GET_NORMAL(poly->normal.x), COLPOLY_GET_NORMAL(poly->normal.y), COLPOLY_GET_NORMAL(poly->normal.z) };
+    return true;
+}
+
+// Directions relative to where he is looking.
+Vec3f Toward(float forward, float right) {
+    const float yaw = sYaw * (3.14159265f / 180.0f);
+    return { sinf(yaw) * forward - cosf(yaw) * right, 0.0f, cosf(yaw) * forward + sinf(yaw) * right };
+}
+
+void Push(float forward, float right) {
+    const Vec3f v = Toward(forward, right);
+    sVelX = v.x;
+    sVelZ = v.z;
+}
+
+void Launch(Player* p, float up) {
+    const float v = up * BodyScale() / 30.0f;
+    if (p->actionFunc != Player_Action_8084411C) {
+        func_80838940(p, nullptr, v, gPlayState, NA_SE_VO_LI_SWORD_N);
+    }
+    p->actor.velocity.y = v;
+    sAir = true;
+    sAirTicks = 0;
+    sFlipped = sForced = sSlowFall = false;
+    sJumped = true;
+    sJumpStartY = p->actor.world.pos.y;
+}
+
+Actor* NearestEnemy(Player* p, float reach) {
+    Actor* best = nullptr;
+    float bestDist = reach * BodyUnit();
+    for (int cat : { (int)ACTORCAT_ENEMY, (int)ACTORCAT_BOSS }) {
+        for (Actor* a = gPlayState->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
+            const float d = Math_Vec3f_DistXYZ(&a->world.pos, &p->actor.world.pos);
+            if (a->update != nullptr && d < bestDist) {
+                best = a;
+                bestDist = d;
+            }
+        }
+    }
+    return best;
+}
+
+// How far around from where he looks something is: 0 in front, 180 behind, negative to his right.
+float Bearing(Player* p, Actor* a) {
+    float d = atan2f(a->world.pos.x - p->actor.world.pos.x, a->world.pos.z - p->actor.world.pos.z) * (180.0f / 3.14159265f) - sYaw;
+    return d - 360.0f * floorf((d + 180.0f) / 360.0f);
+}
+
+bool TryRoll(Player* p) {
+    if (sMoveF == 0 && sMoveR == 0) {
+        return false;
+    }
+    const float f = sMoveF, r = f != 0 ? 0.0f : sMoveR;
+    const Vec3f dir = Toward(f, r);
+    Vec3f n;
+    // Without a fight on, he only rolls where there is room for it.
+    if (Wall(p, dir.x, dir.z, 60.0f, &n) && NearestEnemy(p, 600.0f) == nullptr) {
+        return false;
+    }
+    if (!StartAct(p, ROLL, f > 0 ? "BOTH_ROLL_F" : f < 0 ? "BOTH_ROLL_B" : r > 0 ? "BOTH_ROLL_R" : "BOTH_ROLL_L")) {
+        return false;
+    }
+    sActF = f;
+    sActR = r;
+    return true;
+}
+
+// The special attacks, each on the same keys as in Jedi Academy.
+bool TrySpecial(Player* p, bool attack, bool alt, bool crouch, bool jump, bool ground) {
+    const bool early = sPhase == WINDUP; // the keys rarely land on exactly the same tick
+    const bool justThrown = sThrow == AWAY && sThrowTicks <= 3;
+    if (!attack || !sLit || (sAct != NO_ACT && sAct != FLIP) || !(sPhase == READY || sPhase == PARRY || early) ||
+        (sThrow != HELD && !justThrown)) {
+        return false;
+    }
+    const bool fast = sType == SINGLE && sStyle == 1, medium = sType == SINGLE && sStyle == 2;
+    if (alt && ground && !crouch && !jump && sMoveF >= 0 && sMoveR == 0) { // both buttons: the style's showpiece
+        static const char* const kSingle[] = { "", "BOTH_A1_SPECIAL", "BOTH_A2_SPECIAL", "BOTH_A3_SPECIAL" };
+        sThrow = HELD;
+        return StartAct(p, ATTACK, sType == DUAL ? "BOTH_A6_SABERPROTECT" : sType == STAFF ? "BOTH_A7_SOULCAL" : kSingle[sStyle]);
+    }
+    if (justThrown) {
+        return false;
+    }
+    if (jump && sMoveR != 0) { // cartwheel, aerial or butterfly
+        const bool right = sMoveR > 0;
+        const float side = right ? 190.0f : -190.0f;
+        if (sType == STAFF) {
+            Push(0.0f, side);
+            return StartAct(p, ATTACK, right ? "BOTH_BUTTERFLY_RIGHT" : "BOTH_BUTTERFLY_LEFT");
+        }
+        Launch(p, 225.0f);
+        Push(0.0f, side);
+        return StartAct(p, ATTACK, right ? "BOTH_ARIAL_RIGHT" : "BOTH_CARTWHEEL_LEFT");
+    }
+    if (jump && sMoveF > 0 && !fast) {
+        if (sType == STAFF) {
+            return StartAct(p, ATTACK, Rand_ZeroOne() < 0.5f ? "BOTH_BUTTERFLY_FL1" : "BOTH_BUTTERFLY_FR1");
+        }
+        if (sType == DUAL) {
+            return StartAct(p, ATTACK, "BOTH_JUMPATTACK6");
+        }
+        Launch(p, medium ? 250.0f : 180.0f);
+        Push(medium ? 150.0f : 200.0f, 0.0f);
+        sSlowFall = true;
+        return StartAct(p, ATTACK, !medium ? "BOTH_FORCELEAP2_T__B_"
+                                   : Rand_ZeroOne() < 0.5f ? "BOTH_JUMPFLIPSTABDOWN"
+                                                           : "BOTH_JUMPFLIPSLASHDOWN1");
+    }
+    if (jump && sMoveF < 0 && sType == STAFF) {
+        return StartAct(p, ATTACK, "BOTH_JUMPATTACK7");
+    }
+    if (!ground || jump) {
+        return false;
+    }
+    if (crouch && sMoveF > 0 && sMoveR == 0 && (fast || sType != SINGLE)) {
+        if (sType != SINGLE) {
+            return StartAct(p, ATTACK, sType == DUAL ? "BOTH_SPINATTACK6" : "BOTH_SPINATTACK7");
+        }
+        Launch(p, 50.0f);
+        Push(150.0f, 0.0f);
+        return StartAct(p, ATTACK, "BOTH_LUNGE2_B__T_");
+    }
+    if (sMoveF < 0 && sMoveR == 0) { // somebody behind him gets it without his turning around
+        Actor* enemy = NearestEnemy(p, 128.0f);
+        const float behind = enemy != nullptr ? fabsf(Bearing(p, enemy)) : 0.0f;
+        if ((fast || sType == STAFF) && behind > 138.0f && !crouch) {
+            return StartAct(p, ATTACK, "BOTH_A2_STABBACK1");
+        }
+        if (!fast && sType != STAFF && behind > 90.0f) {
+            return StartAct(p, ATTACK, crouch ? "BOTH_CROUCHATTACKBACK1" : "BOTH_ATTACK_BACK");
+        }
+    }
+    return false;
+}
+
+void TryKick(Player* p, bool ground, bool jump) {
+    const float height = (p->actor.world.pos.y - p->actor.floorHeight) / BodyUnit();
+    bool air = !ground || jump;
+    if (!ground && height <= 64.0f) {
+        if (p->actor.velocity.y >= 0.0f) {
+            return; // too low for one in the air, too high for one on the ground
+        }
+        air = false;
+    }
+    std::string name;
+    if (sMoveR != 0) {
+        name = sMoveR > 0 ? "R" : "L";
+    } else if (sMoveF != 0) {
+        name = sMoveF > 0 ? "F" : "B";
+    } else if (Actor* enemy = NearestEnemy(p, 110.0f)) { // no direction held: he picks whoever is closest
+        const float at = Bearing(p, enemy);
+        int front = 0, back = 0, sides = 0;
+        for (Actor* a = gPlayState->actorCtx.actorLists[ACTORCAT_ENEMY].head; a != nullptr; a = a->next) {
+            if (Math_Vec3f_DistXYZ(&a->world.pos, &p->actor.world.pos) < 110.0f * BodyUnit()) {
+                const float b = fabsf(Bearing(p, a));
+                (b < 45.0f ? front : b > 135.0f ? back : sides)++;
+            }
+        }
+        name = front + back + sides > 2 ? "S"
+               : front && back          ? "BF"
+               : sides > 1              ? "RL"
+               : fabsf(at) < 45.0f      ? "F"
+               : fabsf(at) > 135.0f     ? "B"
+               : at < 0.0f              ? "R"
+                                        : "L";
+    } else {
+        name = "F";
+    }
+    const bool single = name.size() == 1 && name != "S";
+    if (jump && ground && single) {
+        Launch(p, 225.0f);
+    }
+    StartAct(p, KICK, "BOTH_A7_KICK_" + name + (air && single ? "_AIR" : ""));
+}
+
+// Leaping beside or at a wall. Returns false when there is none, so it becomes an ordinary jump.
+bool TryWallJump(Player* p) {
+    const float speed = sqrtf(sVelX * sVelX + sVelZ * sVelZ);
+    Vec3f n;
+    auto faces = [&](const Vec3f& dir) { return -(n.x * dir.x + n.z * dir.z) > 0.7f; };
+    if (sMoveR != 0 && sMoveF >= 0) {
+        const Vec3f dir = Toward(0.0f, sMoveR);
+        if (!Wall(p, dir.x, dir.z, 16.0f, &n) || !faces(dir)) {
+            return false;
+        }
+        const bool right = sMoveR > 0;
+        if (sMoveF > 0) {
+            if (n.y < 0.0f || n.y > 0.4f) {
+                return false;
+            }
+            Launch(p, 295.0f);
+            sSlowFall = true;
+            return StartAct(p, WALL_RUN, right ? "BOTH_WALL_RUN_RIGHT" : "BOTH_WALL_RUN_LEFT");
+        }
+        Launch(p, 262.0f);
+        Push(0.0f, right ? -150.0f : 150.0f);
+        sSlowFall = true;
+        return StartAct(p, FLIP, right ? "BOTH_WALL_FLIP_RIGHT" : "BOTH_WALL_FLIP_LEFT");
+    }
+    if (sMoveF > 0 && speed > 200.0f) { // straight up it
+        const Vec3f dir = Toward(1.0f, 0.0f);
+        if (Wall(p, dir.x, dir.z, 32.0f, &n) && faces(dir) && n.y >= 0.0f && n.y <= 0.4f) {
+            Launch(p, 295.0f);
+            sSlowFall = true;
+            return StartAct(p, WALL_UP, "BOTH_FORCEWALLRUNFLIP_START");
+        }
+        return false;
+    }
+    if (sMoveF < 0) { // jumping backward is always a backflip
+        static const char* const kBack[] = { "BOTH_FLIP_BACK1", "BOTH_FLIP_BACK2", "BOTH_FLIP_BACK3" };
+        Launch(p, 225.0f);
+        Push(-150.0f, 0.0f);
+        sSlowFall = true;
+        return StartAct(p, FLIP, kBack[(int)(Rand_ZeroOne() * 2.99f)]);
+    }
+    return false;
+}
+
+// Keeps him on the wall he is running along, up, or holding. Returns true while the wall decides his speed.
+bool FollowWall(Player* p, bool jumpPressed) {
+    const float up = 30.0f / BodyScale();
+    Vec3f n = { 0, 0, 0 };
+    float vy = p->actor.velocity.y * up;
+    if (sAct == WALL_RUN) {
+        const bool right = sActName == "BOTH_WALL_RUN_RIGHT";
+        const Vec3f side = Toward(0.0f, right ? 1.0f : -1.0f);
+        const bool wall = Wall(p, side.x, side.z, 60.0f, &n) && n.y >= 0.0f && n.y <= 0.4f;
+        if (wall && jumpPressed && Left() > 400.0f && Elapsed() > 400.0f) { // kick off
+            const Vec3f v = Toward(0.0f, right ? -150.0f : 150.0f);
+            sVelX = sVelX * 0.5f + v.x;
+            sVelZ = sVelZ * 0.5f + v.z;
+            StartAct(p, FLIP, right ? "BOTH_WALL_RUN_RIGHT_FLIP" : "BOTH_WALL_RUN_LEFT_FLIP");
+            return true;
+        }
+        if (Left() <= 500.0f) {
+            return true;
+        }
+        if (!wall) {
+            StartAct(p, FLIP, right ? "BOTH_WALL_RUN_RIGHT_STOP" : "BOTH_WALL_RUN_LEFT_STOP");
+            return true;
+        }
+        sYaw = (right ? atan2f(-n.z, n.x) : atan2f(n.z, -n.x)) * (180.0f / 3.14159265f);
+        const Vec3f fwd = Toward(sMoveF < 0 ? 100.0f : sMoveF > 0 ? 250.0f : 175.0f, 0.0f);
+        sVelX = fwd.x - n.x * 128.0f;
+        sVelZ = fwd.z - n.z * 128.0f;
+        p->actor.velocity.y = std::min(vy, 295.0f) / up;
+        return true;
+    }
+    if (sAct == WALL_UP) {
+        const Vec3f fwd = Toward(1.0f, 0.0f);
+        const bool wall = Wall(p, fwd.x, fwd.z, 45.0f, &n, 10.0f) && n.y >= 0.0f && n.y <= 0.4f;
+        if (!wall && Elapsed() > 100.0f) { // over the top
+            Push(100.0f, 0.0f);
+            p->actor.velocity.y = (std::max(vy, 0.0f) * 0.5f + 200.0f) / up;
+            StartAct(p, FLIP, "BOTH_FORCEWALLRUNFLIP_ALT");
+            return true;
+        }
+        if (Left() <= 100.0f || sMoveF <= 0 || (p->actor.bgCheckFlags & 0x10) || (jumpPressed && Elapsed() > 250.0f)) {
+            Push(-150.0f, 0.0f);
+            p->actor.velocity.y = 200.0f / up;
+            StartAct(p, FLIP, "BOTH_FORCEWALLRUNFLIP_END");
+            return true;
+        }
+        if (wall) {
+            sYaw = atan2f(-n.x, -n.z) * (180.0f / 3.14159265f);
+            sVelX = -n.x * 128.0f;
+            sVelZ = -n.z * 128.0f;
+        }
+        if (Left() > 200.0f) {
+            p->actor.velocity.y = 300.0f / up;
+        }
+        return true;
+    }
+    if (sAct == WALL_GRAB) {
+        const Vec3f dir = Toward(sActF, sActF != 0 ? 0.0f : sActR);
+        if (Left() > 100.0f && Wall(p, dir.x, dir.z, 60.0f, &n)) {
+            sVelX = -n.x * 128.0f;
+            sVelZ = -n.z * 128.0f;
+            p->actor.velocity.y = 0.0f;
+        } else { // spring off
+            sVelX = dir.x * -200.0f;
+            sVelZ = dir.z * -200.0f;
+            Launch(p, 336.0f);
+            sForced = sJumpHeld = true;
+            EndAct();
+        }
+        return true;
+    }
+    return false;
+}
+
+// What a whole-body move does to his travel, in place of the movement keys.
+void Steer(Player* p, float& f, float& r, float& wish, bool ground) {
+    const float at = Elapsed(), left = Left();
+    const std::string& n = sActName;
+    auto go = [&](float forward, float right, float speed) {
+        f = forward;
+        r = right;
+        wish = speed;
+    };
+    auto hop = [&](bool now) {
+        if (now && ground && !sAir) {
+            Launch(p, 250.0f);
+        }
+    };
+    if (sAct == ROLL) {
+        go(sActF, sActR, 200.0f);
+    } else if (sAct == KICK) {
+        go(0, 0, 0);
+    } else if (sAct == ATTACK && !ArmsOnlyName(n)) {
+        go(0, 0, 0);
+        if (n == "BOTH_JUMPFLIPSTABDOWN" || n == "BOTH_JUMPFLIPSLASHDOWN1") { // turns to land facing his target
+            sYaw = sActYaw + 180.0f * std::clamp((at - 300.0f) / 1100.0f, 0.0f, 1.0f);
+        } else if (n == "BOTH_JUMPATTACK6") {
+            if (left >= 100.0f && at >= 250.0f) {
+                go(1, 0, 250.0f);
+            }
+            hop((left >= 900.0f && at >= 950.0f) || (left >= 1600.0f && at >= 400.0f));
+        } else if (n == "BOTH_BUTTERFLY_FL1" || n == "BOTH_BUTTERFLY_FR1") {
+            if (left >= 100.0f && at >= 250.0f) {
+                go(1, 0, 250.0f);
+            }
+            hop(left >= 1700.0f && left < 1800.0f);
+        } else if (n == "BOTH_BUTTERFLY_LEFT" || n == "BOTH_BUTTERFLY_RIGHT") {
+            if (left > 450.0f) {
+                go(0, n == "BOTH_BUTTERFLY_RIGHT" ? 1.0f : -1.0f, 250.0f);
+            }
+            hop(left >= 1700.0f && left < 1800.0f);
+        } else if (n == "BOTH_ARIAL_RIGHT" || n == "BOTH_CARTWHEEL_LEFT") {
+            if (left > 100.0f) {
+                go(0, n == "BOTH_ARIAL_RIGHT" ? 1.0f : -1.0f, 250.0f);
+            }
+        } else if (n == "BOTH_JUMPATTACK7") {
+            if (left > 800.0f && at >= 400.0f && ground && !sAir) {
+                Launch(p, 180.0f);
+                Push(-100.0f, 0.0f);
+                sSlowFall = true;
+            }
+        } else if (n == "BOTH_A7_SOULCAL") {
+            if (left >= 2750.0f) {
+                go(1, 0, 125.0f);
+            }
+            hop(left >= 2650.0f && left < 2850.0f);
+        } else if (n == "BOTH_A2_SPECIAL") {
+            if (left > 200.0f && (at < 750.0f || (at >= 1650.0f && at < 2400.0f))) {
+                go(1, 0, 100.0f);
+            }
+        } else if (n == "BOTH_A3_SPECIAL") {
+            if (at >= 350.0f && at < 1500.0f) {
+                go(1, 0, 100.0f);
+            }
+        }
     }
 }
 
-// Stands in for the game's own movement code while the blade is out.
+// Jedi Academy's swimming: he goes where he looks, Space rises, C sinks, and he drifts down when left alone.
+void Swim(Player* p, float depth, float yaw, float pitch, bool rise, bool sink) {
+    const float up = 30.0f / BodyScale(), out = 64.0f - depth; // how far the top of his head is above the surface
+    float vy = p->actor.velocity.y * up;
+    float x = sinf(yaw) * cosf(pitch) * sMoveF - cosf(yaw) * sMoveR, z = cosf(yaw) * cosf(pitch) * sMoveF + sinf(yaw) * sMoveR;
+    float y = -sinf(pitch) * sMoveF + (float)rise - (float)sink;
+    const float len = sqrtf(x * x + y * y + z * z);
+    if (len > 0.0f) {
+        const float s = 250.0f / len;
+        x *= s, y *= s, z *= s;
+        if (out >= 12.0f) {
+            y = std::min(y - 120.0f, 0.0f);
+        } else if (out >= 0.0f) {
+            y = std::min(y - 60.0f, 30.0f);
+        }
+    } else {
+        y = -60.0f;
+    }
+    const float wish = sqrtf(x * x + y * y + z * z), capped = std::min(wish, 125.0f);
+    constexpr int steps = 4;
+    constexpr float dt = kTick / steps;
+    for (int i = 0; i < steps; i++) {
+        const float keep = std::max(0.0f, 1.0f - (out < 4.0f ? 3.0f : 2.0f) * dt);
+        sVelX *= keep, vy *= keep, sVelZ *= keep;
+        if (wish > 0.0f) {
+            const float add = capped - (sVelX * x + vy * y + sVelZ * z) / wish;
+            if (add > 0.0f) {
+                const float gain = std::min(add, 4.0f * dt * capped) / wish;
+                sVelX += x * gain, vy += y * gain, sVelZ += z * gain;
+            }
+        }
+    }
+    p->actor.velocity.y = vy / up;
+    p->actor.gravity = 0.0f;
+    p->actor.minVelocityY = -30.0f;
+    p->fallStartHeight = (s16)p->actor.world.pos.y;
+    if (out > 0.0f) {
+        p->stateFlags2 &= ~PLAYER_STATE2_UNDERWATER;
+    }
+}
+
+// Stands in for the game's own movement code.
 void Move(Player* p) {
     const float k = BodyScale();
     s32 mx = 0, my = 0;
     if (!MenuOpen() && !sFixed) {
         Mouse_GetDelta(&mx, &my);
     }
-    sYaw -= (float)mx * 5.0f * 0.022f;
-    sPitch = std::clamp(sPitch + (float)my * 5.0f * 0.022f, -55.0f, 75.0f); // steeper angles put the camera under his feet
+    const bool turned = sAct == WALL_RUN || sAct == WALL_UP || sAct == WALL_GRAB || sActName == "BOTH_ROLL_STAB" ||
+                        sActName == "BOTH_JUMPFLIPSTABDOWN" || sActName == "BOTH_JUMPFLIPSLASHDOWN1";
+    const Actor* target = Target(p);
+    if (target != nullptr && !turned) { // locked on: he keeps facing it, so moving sideways circles it
+        const float dx = target->focus.pos.x - p->actor.world.pos.x, dz = target->focus.pos.z - p->actor.world.pos.z;
+        const float dist = sqrtf(dx * dx + dz * dz);
+        if (dist > 10.0f) { // too close overhead or underfoot to have a direction
+            float turn = atan2f(dx, dz) * (180.0f / 3.14159265f) - sYaw;
+            turn -= 360.0f * floorf((turn + 180.0f) / 360.0f);
+            sYaw += turn * 0.4f;
+        }
+        const float drop = p->actor.world.pos.y + 60.0f * BodyUnit() - target->focus.pos.y;
+        const float pitch = std::clamp(atan2f(drop, std::max(dist, 60.0f)) * (180.0f / 3.14159265f), -30.0f, 40.0f);
+        sPitch += (pitch - sPitch) * 0.3f;
+    } else {
+        sYaw -= turned ? 0.0f : (float)mx * 5.0f * 0.022f;
+        sPitch = std::clamp(sPitch + (float)my * 5.0f * 0.022f, -55.0f, 75.0f); // steeper puts the camera under his feet
+    }
 
     sMoveF = (float)(Down(ImGuiKey_W) || Down(ImGuiKey_UpArrow)) - (float)(Down(ImGuiKey_S) || Down(ImGuiKey_DownArrow));
     sMoveR = (float)(Down(ImGuiKey_D) || Down(ImGuiKey_Period)) - (float)(Down(ImGuiKey_A) || Down(ImGuiKey_Comma));
     sWalk = Down(ImGuiKey_LeftShift) || Down(ImGuiKey_RightShift);
-    sCrouch = Down(ImGuiKey_C) && !sAir;
+    const bool jump = Down(ImGuiKey_Space), jumpPressed = jump && !sJumpHeld, crouch = Down(ImGuiKey_C);
+    const bool held = !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const bool attackPressed = KeyPressed(10, held);
+    const bool alt = (!MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Right)) || Down(ImGuiKey_LeftAlt) ||
+                     Down(ImGuiKey_RightAlt);
+    const bool altPressed = KeyPressed(12, alt);
+    if (attackPressed || altPressed) {
+        sLit = true;
+    }
 
-    const bool ground = (p->actor.bgCheckFlags & 1) != 0;
+    if (sAct != NO_ACT) {
+        sActFrame += sActClip->fps / 20.0f;
+        if (Left() <= 0.0f) {
+            EndAct();
+        }
+    }
+
+    const bool ground = (p->actor.bgCheckFlags & 1) != 0 && p->actionFunc != Player_Action_8084411C;
+    const float depth = p->actor.yDistToWater / BodyUnit(); // how deep his feet are
+    if (sLeaving && (p->actor.velocity.y <= 0.0f || depth < 0.0f)) {
+        sLeaving = false;
+    }
+    sSwim = depth > 31.0f && p->currentBoots != PLAYER_BOOTS_IRON && !sLeaving;
+
     float yaw = sYaw * (3.14159265f / 180.0f);
     if (sFixed) { // directions follow the picture on screen instead
         const View& v = gPlayState->view;
         yaw = atan2f(v.lookAt.x - v.eye.x, v.lookAt.z - v.eye.z);
     }
-    float wx = sinf(yaw) * sMoveF - cosf(yaw) * sMoveR, wz = cosf(yaw) * sMoveF + sinf(yaw) * sMoveR;
-    const float len = sqrtf(wx * wx + wz * wz);
-    float wish = 0.0f;
-    if (len > 0.0f) {
-        wx /= len;
-        wz /= len;
-        wish = 250.0f * (sWalk ? 0.504f : 1.0f) * (sCrouch ? 0.5f : 1.0f);
-    }
-    // Bumping into something should not leave speed stored up.
-    if (ground && (p->actor.bgCheckFlags & 8) && len == 0.0f) {
-        sVelX = sVelZ = 0.0f;
-    }
-    Accelerate(wx, wz, wish, ground && !sAir);
 
-    const bool jump = Down(ImGuiKey_Space);
-    if (ground && p->actionFunc != Player_Action_8084411C) {
-        if (sAir) {
+    if (sSwim) {
+        sAir = sSlowFall = sCrouch = false;
+        if (sAct != NO_ACT) {
+            EndAct();
+        }
+        const Vec3f fwd = { sinf(yaw), 0.0f, cosf(yaw) };
+        Vec3f n;
+        if (jumpPressed && depth < 64.0f) { // the Force carries him right out of the water
+            sSwim = false;
+            Launch(p, 225.0f);
+            sLeaving = sJumpHeld = true;
+        } else if ((sMoveF > 0 || jump) && depth < 60.0f && Wall(p, fwd.x, fwd.z, 15.0f, &n, 48.0f) &&
+                   !Wall(p, fwd.x, fwd.z, 25.0f, &n, 66.0f)) { // up onto a bank
+            sSwim = false;
+            Launch(p, 350.0f + (depth - 24.0f) * 2.0f);
+            sVelX = fwd.x * 200.0f;
+            sVelZ = fwd.z * 200.0f;
+            sLeaving = true;
+        } else {
+            Swim(p, depth, yaw, sFixed ? 0.0f : sPitch * (3.14159265f / 180.0f), jump, crouch);
+        }
+    } else {
+        // Coming down.
+        if (ground && sAir) {
             sAir = false;
-            sLand = 5;
+            const bool hard = sFallSpeed * sFallSpeed * 0.0001f > 10.0f;
+            const bool backward = sActName.rfind("BOTH_FLIP_B", 0) == 0;
+            const bool airKick = sAct == KICK && sActName.find("_AIR") != std::string::npos;
+            if (sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP || sAct == WALL_GRAB || airKick) {
+                EndAct();
+            }
+            if (crouch && sAirTicks > 10 && sAct == NO_ACT && TryRoll(p)) {
+                // rolled out of it
+            } else if (sAct == NO_ACT && (hard || sForced || sSlowFall)) {
+                sVelX *= 0.5f;
+                sVelZ *= 0.5f;
+                sLandClip = backward ? "BOTH_LANDBACK1" : "BOTH_LAND1";
+                sLand = 5;
+            }
+            sSlowFall = sForced = sFlipped = false;
         }
-        if (jump && !sJumpHeld) {
-            func_80838940(p, nullptr, 225.0f * k / 30.0f, gPlayState, NA_SE_VO_LI_SWORD_N);
-            sAir = true;
-            sJumpStartY = p->actor.world.pos.y;
-            sAirClip = sMoveF < 0   ? "BOTH_JUMPBACK1"
-                       : sMoveF > 0 ? "BOTH_JUMP1"
-                       : sMoveR < 0 ? "BOTH_JUMPLEFT1"
-                       : sMoveR > 0 ? "BOTH_JUMPRIGHT1"
-                                    : "BOTH_JUMP1";
+        // Special attacks first, since they use the jump and crouch keys too.
+        const bool jumping = (ground && jumpPressed) || (sAir && !ground && sAirTicks <= 5 &&
+                                                            (!sSlowFall || sActName.rfind("BOTH_FLIP_BACK", 0) == 0));
+        bool busy = TrySpecial(p, held && (sPhase != READY || attackPressed || jumpPressed || altPressed || sAirTicks <= 5),
+                               alt, crouch, jumping, ground);
+        if (busy) {
+            sJumpHeld = sJumpHeld || jump;
+        } else if (sAct == ROLL && sActName == "BOTH_ROLL_F" && Left() <= 250.0f && held) {
+            StartAct(p, ATTACK, "BOTH_ROLL_STAB");
+        } else if (sType == STAFF && altPressed && !crouch && (sPhase == READY || sPhase == PARRY || sPhase == RECOVER) &&
+                   (sAct == NO_ACT || (sAct == FLIP && Left() <= 250.0f))) {
+            TryKick(p, ground, jumpPressed);
+            busy = sAct == KICK;
         }
-    } else if (!ground) {
-        if (!sAir) { // walked off a ledge
+        // Running and ducking is a roll.
+        const bool wasCrouch = sCrouch;
+        sCrouch = crouch && ground && !sAir && sAct != KICK && sAct != ATTACK;
+        if (sCrouch && !wasCrouch && sRunning && sAct == NO_ACT && !Swinging()) {
+            TryRoll(p);
+        }
+        if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && !TryWallJump(p)) {
+            Launch(p, 225.0f);
+            sAirClip = sMoveF > 0 ? "BOTH_JUMP1" : sMoveR < 0 ? "BOTH_JUMPLEFT1" : sMoveR > 0 ? "BOTH_JUMPRIGHT1" : "BOTH_JUMP1";
+        } else if (!ground && !sAir) { // walked off a ledge
             sAir = true;
+            sAirTicks = 6;
             sJumpStartY = p->actor.world.pos.y;
             sAirClip = "BOTH_INAIR1";
-            sJumpHeld = false;
-        } else if (jump && sJumpHeld && p->actor.velocity.y > 0.0f) {
-            // Holding jump rides the Force upward at a steady climb. Letting go leaves only an ordinary jump's push.
-            static const float kHeights[] = { 32.0f, 96.0f, 192.0f, 384.0f }, kStrengths[] = { 225.0f, 420.0f, 590.0f, 840.0f };
-            const int level = std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3);
+            sJumpHeld = jump;
+            sJumped = false;
+            sSlowFall = sForced = sFlipped = false;
+        } else if (!ground) {
+            sAirTicks++;
             const float height = (p->actor.world.pos.y - sJumpStartY) / k;
-            if (level > 0 && height < kHeights[level]) {
-                const float left = (kHeights[level] - height) / kHeights[level];
-                p->actor.velocity.y = (left * kStrengths[level] / 10.0f + 225.0f) * k / 30.0f;
-            } else if (level > 0) {
-                p->actor.velocity.y = 0.0f; // as high as this level goes
+            const int level = std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3);
+            if (jump && sJumpHeld && sJumped && p->actor.velocity.y > 0.0f && !sSlowFall && level > 0 && sAct != ATTACK) {
+                // Holding jump rides the Force upward at a steady climb. Letting go leaves an ordinary jump's push.
+                static const float kHeights[] = { 32.0f, 96.0f, 192.0f, 384.0f }, kStrengths[] = { 225.0f, 420.0f, 590.0f, 840.0f };
+                if (height < kHeights[level]) {
+                    const float left = (kHeights[level] - height) / kHeights[level];
+                    p->actor.velocity.y = (left * kStrengths[level] / 10.0f + 225.0f) * k / 30.0f;
+                } else {
+                    p->actor.velocity.y = 0.0f; // as high as this level goes
+                }
+                if (height > 32.0f) {
+                    sForced = true;
+                    if (!sFlipped && sAct == NO_ACT && (sMoveF != 0 || sMoveR != 0)) {
+                        sFlipped = true;
+                        StartAct(p, FLIP, sMoveF > 0   ? "BOTH_FLIP_F"
+                                          : sMoveF < 0 ? "BOTH_FLIP_B"
+                                          : sMoveR > 0 ? "BOTH_FLIP_R"
+                                                       : "BOTH_FLIP_L");
+                    }
+                }
+            } else if (jumpPressed && level == 3 && (sMoveF != 0 || sMoveR != 0) && (sAct == NO_ACT || sAct == FLIP)) {
+                // Jumping again into a wall catches it and springs off.
+                const float f = sMoveF, r = f != 0 ? 0.0f : sMoveR;
+                const Vec3f dir = Toward(f, r);
+                Vec3f n;
+                if (Wall(p, dir.x, dir.z, 16.0f, &n) && fabsf(n.y) < 0.4f && -(n.x * dir.x + n.z * dir.z) > 0.7f) {
+                    StartAct(p, WALL_GRAB, std::string("BOTH_FORCEWALLREBOUND_") + (f > 0 ? "FORWARD" : f < 0 ? "BACK" : r > 0 ? "RIGHT" : "LEFT"));
+                }
             }
         }
-        p->actor.gravity = -800.0f * k * kTick / 30.0f;
-        p->actor.minVelocityY = -30.0f;
-        // A Force jump never hurts to land from; only the drop below where it began counts.
-        p->fallStartHeight = (s16)std::min((float)p->fallStartHeight, sJumpStartY);
-    }
-    sJumpHeld = jump && (sAir || sJumpHeld);
 
-    p->linearVelocity = sqrtf(sVelX * sVelX + sVelZ * sVelZ) * k / 30.0f;
+        float f = sMoveF, r = sMoveR, wish = 250.0f * (sWalk ? 0.504f : 1.0f) * (sCrouch ? 0.5f : 1.0f);
+        if (depth > 0.0f) { // wading
+            wish = std::min(wish, 250.0f * (depth > 1.0f ? 0.833f : 1.0f));
+        }
+        if (!FollowWall(p, jumpPressed)) {
+            Steer(p, f, r, wish, ground);
+            if (sAct == ROLL || sAct == ATTACK) { // these go by his facing, not the picture's
+                yaw = sFixed ? sYaw * (3.14159265f / 180.0f) : yaw;
+            }
+            float wx = sinf(yaw) * f - cosf(yaw) * r, wz = cosf(yaw) * f + sinf(yaw) * r;
+            const float len = sqrtf(wx * wx + wz * wz);
+            if (len > 0.0f && !(sSlowFall && sAir) && !(sLeaving && sAir && !sJumpHeld)) {
+                wx /= len;
+                wz /= len;
+            } else {
+                wx = wz = wish = 0.0f;
+            }
+            // Bumping into something should not leave speed stored up.
+            if (ground && (p->actor.bgCheckFlags & 8) && len == 0.0f) {
+                sVelX = sVelZ = 0.0f;
+            }
+            Accelerate(wx, wz, wish, ground && !sAir);
+            if (sFixed && len > 0.0f && !Swinging() && target == nullptr) { // no mouse here, so he turns to where he is walking
+                float turn = atan2f(wx, wz) * (180.0f / 3.14159265f) - sYaw;
+                turn -= 360.0f * floorf((turn + 180.0f) / 360.0f);
+                sYaw += turn * 0.5f;
+            }
+        }
+        if (sAir) {
+            p->actor.gravity = -800.0f * (sAct == WALL_GRAB ? 0.0f : sSlowFall ? 0.5f : 1.0f) * k * kTick / 30.0f;
+            p->actor.minVelocityY = -30.0f;
+            // A Force jump never hurts to land from; only the drop below where it began counts.
+            p->fallStartHeight = (s16)std::min((float)p->fallStartHeight, sJumpStartY);
+            sFallSpeed = p->actor.velocity.y * 30.0f / k;
+        }
+    }
+    sJumpHeld = jump && (jumpPressed || sJumpHeld);
+
+    const float speed = sqrtf(sVelX * sVelX + sVelZ * sVelZ);
+    sRunning = !sAir && !sSwim && !sCrouch && speed > 160.0f;
+    p->linearVelocity = speed * k / 30.0f;
     if (p->linearVelocity > 0.01f) {
         p->yaw = Math_Atan2S(sVelZ, sVelX);
-    }
-    if (sFixed && len > 0.0f && !Swinging()) { // no mouse here, so he turns to where he is walking
-        float turn = atan2f(wx, wz) * (180.0f / 3.14159265f) - sYaw;
-        turn -= 360.0f * floorf((turn + 180.0f) / 360.0f);
-        sYaw += turn * 0.5f;
     }
     p->actor.shape.rot.y = ToBinang(sYaw);
     p->stateFlags2 |= PLAYER_STATE2_DISABLE_ROTATION_ALWAYS;
 
-    const bool mouse = !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
-    const bool held = mouse || Down(ImGuiKey_LeftCtrl) || Down(ImGuiKey_RightCtrl);
-    const bool alt = (!MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Right)) || Down(ImGuiKey_LeftAlt) ||
-                     Down(ImGuiKey_RightAlt);
-    const bool altPressed = KeyPressed(12, alt);
-    if (sType == STAFF && altPressed && !Swinging() && !sAir) {
-        SetPhase(KICK, Find(sMoveR > 0   ? "BOTH_A7_KICK_R"
-                            : sMoveR < 0 ? "BOTH_A7_KICK_L"
-                            : sMoveF < 0 ? "BOTH_A7_KICK_B"
-                                         : "BOTH_A7_KICK_F"));
-        p->meleeWeaponInfo[1].active = p->meleeWeaponInfo[2].active = 0;
-    } else if (sType != STAFF && altPressed && !Swinging() && sThrow == HELD && sExtend >= 1.0f) {
+    if (sType != STAFF && altPressed && !Swinging() && sAct == NO_ACT && sThrow == HELD && sExtend >= 1.0f) {
         sThrow = AWAY;
         sThrowPos = sHandPos;
         sThrowTicks = 0;
         p->meleeWeaponInfo[1].active = 0;
     }
     UpdateThrow(p, alt);
-    UpdateSwing(p, held, KeyPressed(10, held));
-    if (KeyPressed(11, Down(ImGuiKey_L) || ImGui::IsMouseDown(ImGuiMouseButton_Middle))) {
-        static const char* const kNames[] = { "", "Fast (light)", "Medium", "Strong (heavy)" };
+    UpdateSwing(p, held && sExtend >= 1.0f, attackPressed && sExtend >= 1.0f);
+    if (KeyPressed(11, !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Middle))) {
         if (sType == SINGLE) {
             sStyle = sStyle % 3 + 1;
         }
-        Notification::Emit({ .prefix = "Saber style:",
-                             .message = sType == SINGLE ? kNames[sStyle] : sType == DUAL ? "Dual" : "Staff",
-                             .remainingTime = 5.5f,
-                             .mute = true });
     }
 }
 
@@ -770,6 +1412,8 @@ bool FixedCamera() {
 
 void Leave(Player* p) {
     StopSwing(p);
+    EndAct();
+    sSlowFall = sSwim = sLeaving = sRunning = false;
     sThrow = HELD;
     sControl = sCamValid = false;
 }
@@ -792,7 +1436,7 @@ void ActionHook(Player* p, Input* input, bool* should) {
         sPitch = 0.0f;
         sYaw = (float)p->actor.shape.rot.y * (360.0f / 65536.0f);
     }
-    const bool ground = (p->actor.bgCheckFlags & 1) != 0;
+    const bool ground = (p->actor.bgCheckFlags & 1) != 0, fresh = !sControl;
     if (!sControl) {
         sControl = true;
         sYaw = (float)p->actor.shape.rot.y * (360.0f / 65536.0f);
@@ -801,6 +1445,7 @@ void ActionHook(Player* p, Input* input, bool* should) {
         sVelX = sinf(yaw) * v;
         sVelZ = cosf(yaw) * v;
         sAir = false;
+        sAirTicks = 0;
         sJumpHeld = true; // the key has to be let go once before the first jump
         sCamValid = false;
         s32 x, y;
@@ -811,23 +1456,63 @@ void ActionHook(Player* p, Input* input, bool* should) {
         if (p->fallDistance < 400) {
             func_80839F90(p, gPlayState);
         } else {
-            sAir = false;
+            sAir = sSlowFall = false;
+            EndAct();
             return;
         }
-    } else if (ground && p->actionFunc != Player_Action_Idle) {
+    } else if (ground && fresh && !IsSwimAction(p->actionFunc)) {
         func_80839F90(p, gPlayState);
     }
-    // Talking, doors, chests and ladders all still belong to the game: hand it the frame when Use is pressed.
-    if (ground && sPhase == READY && (input->press.button & BTN_A)) {
-        Move(p);
-        return;
+    if (ground && sPhase == READY && sAct == NO_ACT && !sSwim) {
+        if (input->press.button & (BTN_CLEFT | BTN_CDOWN | BTN_CRIGHT | BTN_CUP)) { // the game takes items out itself
+            sHandOver = 15;
+            p->linearVelocity = 0.0f;
+            Leave(p);
+            return;
+        }
+        // Doors, chests, lifting, mounting and talking are still the game's. Only those are asked, because its A button
+        // would otherwise also roll, side-hop or jump-slash.
+        if (Player_ActionHandler_1(p, gPlayState) || Player_ActionHandler_2(p, gPlayState) ||
+            Player_ActionHandler_3(p, gPlayState) || Player_ActionHandler_Talk(p, gPlayState)) {
+            Leave(p);
+            *should = false;
+            return;
+        }
+    }
+    // Walking into a ladder or vines climbs it; holding Use also takes hold of blocks and enters crawlspaces.
+    if ((p->actor.bgCheckFlags & 0x200) && !sSwim && (sMoveF > 0 || (input->cur.button & BTN_A))) {
+        p->linearVelocity = std::max(p->linearVelocity, 1.0f);
+        if (Player_ActionHandler_5(p, gPlayState)) {
+            Leave(p);
+            *should = false;
+            return;
+        }
     }
     Move(p);
     *should = false;
 }
 
 void PickLegs(Player* p) {
-    if (sControl && sAir) {
+    const float going = sControl ? p->linearVelocity * 30.0f / BodyScale() : 0.0f;
+    if (sControl && sAct != NO_ACT && !(sAct == ATTACK && ArmsOnlyName(sActName) && going > 10.0f)) {
+        Play(sLegs, sActClip, sActFrame);
+        Finish(sLegs, false);
+        return;
+    }
+    if (sControl && sSwim) {
+        const Clip* swim = Find(sMoveF != 0 || sMoveR != 0 || Down(ImGuiKey_Space) ? "BOTH_SWIMFORWARD" : "BOTH_SWIM_IDLE1");
+        Play(sLegs, swim, sLegs.clip == swim ? fmodf(sLegs.frame + swim->fps / 20.0f, (float)swim->frames) : 0.0f);
+        Finish(sLegs, true);
+        return;
+    }
+    // Swinging from a standstill uses the whole body.
+    if (sControl && sPhase != READY && sSwing != nullptr && going < 10.0f && !sAir && !sCrouch) {
+        Play(sLegs, sSwing, sSwingFrame);
+        Finish(sLegs, false);
+        return;
+    }
+    // A dip in the ground is not a fall yet, so his feet keep going.
+    if (sControl && sAir && !(sAirTicks >= 6 && sAirTicks < 9 && strcmp(sAirClip, "BOTH_INAIR1") == 0)) {
         const Clip* up = Find(sAirClip);
         if (up != nullptr && sLegs.clip == up && sLegs.frame + up->fps / 20.0f < (float)(up->frames - 1)) {
             sLegs.frame += up->fps / 20.0f;
@@ -844,7 +1529,7 @@ void PickLegs(Player* p) {
     const Clip* clip;
     float natural = 0.0f; // speed at which the clip plays at its own rate
     if (sLand > 0 && speed < 20.0f) {
-        const Clip* land = Find("BOTH_LAND1");
+        const Clip* land = Find(sLandClip);
         Play(sLegs, land, sLegs.clip == land ? sLegs.frame + land->fps / 20.0f : 0.0f);
         sLand--;
         Finish(sLegs, false);
@@ -857,10 +1542,10 @@ void PickLegs(Player* p) {
     } else if (speed < 10.0f) {
         clip = Find(Stance());
     } else if (speed < 160.0f) {
-        clip = Find(back ? kWalkBack[sType] : kWalk[sType]);
+        clip = !sLit ? Find(back ? "BOTH_WALKBACK1" : "BOTH_WALK1") : Find(back ? kWalkBack[sType] : kWalk[sType]);
         natural = 110.0f;
     } else {
-        clip = Find(back ? kRunBack[sType] : kRun[sType]);
+        clip = !sLit ? Find(back ? "BOTH_RUNBACK1" : "BOTH_RUN1") : Find(back ? kRunBack[sType] : kRun[sType]);
         natural = 250.0f;
     }
     if (clip == nullptr) {
@@ -873,14 +1558,14 @@ void PickLegs(Player* p) {
 }
 
 void PickTorso(Player* p) {
-    const float speed = p->linearVelocity * 30.0f / BodyScale();
+    if (sControl && (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB)) {
+        Play(sTorso, sActClip, sActFrame);
+        Finish(sTorso, false);
+        return;
+    }
     if (sControl && sPhase != READY && sSwing != nullptr) {
         Play(sTorso, sSwing, sSwingFrame);
         Finish(sTorso, false);
-        if ((speed < 10.0f || sPhase == KICK) && !sAir && !sCrouch) { // standing still, the whole body swings
-            Play(sLegs, sSwing, sSwingFrame);
-            Finish(sLegs, false);
-        }
         return;
     }
     if (sControl && sThrow != HELD) { // arm out, guiding it
@@ -890,14 +1575,14 @@ void PickTorso(Player* p) {
         return;
     }
     // Walking with one blade and crouching keep the upper body in its stance; everything else moves as a whole.
-    const bool stance = (sControl && sCrouch) || (sType == SINGLE && (sLegs.clip == Find("BOTH_WALK2") ||
+    const bool stance = (sControl && sCrouch) || (sLit && sType == SINGLE && (sLegs.clip == Find("BOTH_WALK2") ||
                                                                       sLegs.clip == Find("BOTH_WALKBACK2")));
     if (stance) {
         Play(sTorso, Find(Stance()), 0.0f);
     } else {
         Play(sTorso, sLegs.clip, sLegs.frame);
     }
-    Finish(sTorso, sLand == 0 && !sAir);
+    Finish(sTorso, sLand == 0 && !sAir && sAct == NO_ACT);
 }
 
 void Update() {
@@ -908,14 +1593,24 @@ void Update() {
     const bool toggle = KeyPressed(0, ImGui::IsKeyDown(ImGuiKey_1)), nextType = KeyPressed(1, ImGui::IsKeyDown(ImGuiKey_2)),
                nextColor = KeyPressed(2, ImGui::IsKeyDown(ImGuiKey_3));
 
-    if (toggle && (sActive || !Busy(p))) {
-        sActive = !sActive;
-        if (sActive) {
+    const bool on = CVarGetInteger(CVAR_ENHANCEMENT("JediMode.Enabled"), 1) != 0;
+    if (sActive && !on) {
+        Leave(p);
+    }
+    sActive = on;
+    const s8 held = p->heldItemAction;
+    if (sActive && held >= PLAYER_IA_SWORD_CS && held <= PLAYER_IA_SWORD_BIGGORON) { // he has a better one now
+        Player_UseItem(gPlayState, p, ITEM_NONE);
+    }
+    sItem = held != PLAYER_IA_NONE;
+    sHandOver = sItem || !sActive ? 0 : std::max(0, sHandOver - 1);
+    if (sActive && toggle) {
+        if (sItem) {
             Player_UseItem(gPlayState, p, ITEM_NONE);
-            sItemGrace = 20;
-            sLegs.valid = sTorso.valid = false;
+            sLit = true;
         } else {
-            Leave(p);
+            sLit = !sLit;
+            StopSwing(p);
         }
     }
     if (sActive && nextType) {
@@ -927,15 +1622,9 @@ void Update() {
     if (sActive && nextColor) {
         sColor = (sColor + 1) % 6;
     }
-    // Reaching for a normal item puts the blade away.
-    if (sItemGrace > 0) {
-        sItemGrace--;
-    } else if (sActive && p->heldItemAction != PLAYER_IA_NONE) {
-        sActive = false;
-        Leave(p);
-    }
-    Math_StepToF(&sExtend, (sActive && !Busy(p)) ? 1.0f : 0.0f, 0.2f);
-    if (!sActive || (!sControl && !CanPose(p))) {
+    const bool hidden = !sActive || sItem || Busy(p);
+    Math_StepToF(&sExtend, (sLit && !hidden) ? 1.0f : 0.0f, 0.2f);
+    if (hidden || (!sControl && !CanPose(p))) {
         sPoseValid = sLegs.valid = sTorso.valid = false;
         return;
     }
@@ -947,7 +1636,7 @@ void Update() {
     sPose = sLegs.out;
     std::copy(sTorso.out.rot + kUpper, sTorso.out.rot + kLimbs, sPose.rot + kUpper);
     std::copy(sTorso.out.blade, sTorso.out.blade + 2, sPose.blade);
-    if (sControl && !sFixed && !sAir && sMoveR != 0) {
+    if (sControl && !sFixed && !sAir && !sSwim && sAct == NO_ACT && sMoveR != 0) {
         // Strafing turns the hips toward the way he is going while his chest stays facing forward.
         const float turn = (sMoveF == 0 ? 45.0f : 22.0f) * (sMoveR < 0 ? 1.0f : -1.0f) * (sMoveF < 0 ? -1.0f : 1.0f);
         const float half = turn * (3.14159265f / 360.0f);
@@ -977,7 +1666,7 @@ void MoveCamera(Player* p) {
     const float k = LINK_IS_ADULT ? kUnit : kUnit * 0.68f;
     const float yaw = sYaw * (3.14159265f / 180.0f), pitch = sPitch * (3.14159265f / 180.0f);
     const Vec3f fwd = { sinf(yaw) * cosf(pitch), -sinf(pitch), cosf(yaw) * cosf(pitch) };
-    const Vec3f head = { p->actor.world.pos.x, p->actor.world.pos.y + (sCrouch ? 36.0f : 60.0f) * k, p->actor.world.pos.z };
+    const Vec3f head = { p->actor.world.pos.x, p->actor.world.pos.y + (sCrouch || sAct == ROLL ? 36.0f : 60.0f) * k, p->actor.world.pos.z };
     const Vec3f target = { head.x, head.y + 16.0f * k, head.z };
     if (!sCamValid) {
         sCamTarget = target;
@@ -1015,7 +1704,7 @@ void SetCamera() {
 // The pose is only swapped in while drawing, so the game's own animation logic never sees it.
 void DrawBegin() {
     SetCamera();
-    if (gPlayState == nullptr || sExtend <= 0.0f) {
+    if (gPlayState == nullptr || !sActive || sItem || (sExtend <= 0.0f && Busy(GET_PLAYER(gPlayState)))) {
         return;
     }
     Player* p = GET_PLAYER(gPlayState);
@@ -1097,7 +1786,8 @@ void DrawStrip(GraphicsContext* gfxCtx, Gfx*& g, const Tex& t, const float* x, c
 void HitWithBlade(PlayState* play, Player* p, int slot, Vec3f base, Vec3f tip) {
     static const u32 kDamage[] = { 0x200, 0x100, 0x200, 0x400 }; // same strengths as the game's own three swords
     ColliderQuad* quad = &p->meleeWeaponQuads[slot];
-    quad->info.toucher.dmgFlags = kDamage[sType == SINGLE ? sStyle : 0];
+    const bool special = sAct == ATTACK && !ArmsOnlyName(sActName);
+    quad->info.toucher.dmgFlags = special ? 0x400 : kDamage[sType == SINGLE ? sStyle : 0];
     quad->info.toucherFlags = TOUCH_ON | TOUCH_NEAREST;
     func_80090480(play, quad, &p->meleeWeaponInfo[1 + slot], &tip, &base);
 }
@@ -1113,7 +1803,7 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
     if (length < 1.0f) {
         return;
     }
-    if (sControl && (slot == 0 && sThrow != HELD ? true : sPhase == SWING)) {
+    if (sControl && (slot == 0 && sThrow != HELD ? true : sPhase == SWING || sAct == ATTACK)) {
         b = { start + dir * length, 0, 0 };
         Matrix_MultVec3f(&b, &wb);
         HitWithBlade(play, p, slot, wa, wb);
@@ -1307,8 +1997,42 @@ static void AfterActor(void* ref) {
     }
 }
 
-extern "C" s32 JediMode_OwnsTabKey(void) {
+extern "C" s32 JediMode_IsActive(void) {
     return sActive && gPlayState != nullptr;
+}
+
+static bool HasStyleIcon() {
+    return sActive && gPlayState != nullptr && sTex.count("style_fast") && sTex.count("style_med") && sTex.count("style_strong");
+}
+
+// The minimap makes room for the style graphic in the corner.
+extern "C" s16 JediMode_MinimapLift(void) {
+    return HasStyleIcon() ? 30 : 0;
+}
+
+// Jedi Academy's own saber style graphic. Dual and staff share the medium one there too.
+extern "C" void JediMode_DrawHud(PlayState* play) {
+    const InterfaceContext& ui = play->interfaceCtx;
+    if (!HasStyleIcon() || sItem || ui.healthAlpha == 0) {
+        return;
+    }
+    const Tex& t = sTex[sType != SINGLE || sStyle == 2 ? "style_med" : sStyle == 1 ? "style_fast" : "style_strong"];
+    constexpr int size = 32;
+    const s32 x = OTRGetRectDimensionFromRightEdge(SCREEN_WIDTH - size - 10), y = SCREEN_HEIGHT - size - 6;
+    OPEN_DISPS(play->state.gfxCtx);
+    Gfx_SetupDL_39Overlay(play->state.gfxCtx);
+    Gfx* g = OVERLAY_DISP;
+    gDPPipeSync(g++);
+    gDPSetTextureLUT(g++, G_TT_NONE);
+    gDPSetCombineMode(g++, G_CC_MODULATERGBA_PRIM, G_CC_MODULATERGBA_PRIM);
+    gDPSetPrimColor(g++, 0, 0, 255, 255, 255, sLit ? ui.healthAlpha : ui.healthAlpha / 3);
+    gDPLoadTextureBlock(g++, (uintptr_t)t.data, G_IM_FMT_RGBA, G_IM_SIZ_32b, t.w, t.h, 0, G_TX_CLAMP, G_TX_CLAMP, 6, 6,
+                        G_TX_NOLOD, G_TX_NOLOD);
+    gSPWideTextureRectangle(g++, x << 2, y << 2, (x + size) << 2, (y + size) << 2, G_TX_RENDERTILE, 0, 0,
+                            (t.w << 10) / size, (t.h << 10) / size);
+    gDPPipeSync(g++);
+    OVERLAY_DISP = g;
+    CLOSE_DISPS(play->state.gfxCtx);
 }
 
 extern "C" s32 JediMode_IsPosing(Player* player) {
@@ -1326,9 +2050,9 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
         Vec3f middle = LINK_IS_ADULT ? Vec3f{ 150.0f, -330.0f, 0.0f } : Vec3f{ 150.0f, -420.0f, 0.0f };
         Matrix_MultVec3f(&middle, &sHeadCenter);
         sHeadKnown = true;
-    } else if ((limbIndex == PLAYER_LIMB_R_FOOT || limbIndex == PLAYER_LIMB_L_FOOT) && sControl && sPhase == KICK &&
-               sSwingFrame > 3.0f && sSwingFrame < 10.0f) {
-        Vec3f zero = { 0, 0, 0 }, toe = { 700.0f, 0, 0 }, tip;
+    } else if ((limbIndex == PLAYER_LIMB_R_FOOT || limbIndex == PLAYER_LIMB_L_FOOT) && sControl && sAct == KICK &&
+               Elapsed() > 150.0f && Left() > 150.0f) {
+        Vec3f toe = { 700.0f, 0, 0 }, tip;
         Matrix_MultVec3f(&toe, &tip);
         const Vec3f hip = { player->actor.world.pos.x, player->actor.world.pos.y + 30.0f, player->actor.world.pos.z };
         HitWithBlade(play, player, limbIndex == PLAYER_LIMB_R_FOOT ? 0 : 1, hip, tip);
@@ -1353,6 +2077,8 @@ static void Register() {
         sThrow = HELD;
         sPhase = READY;
         sSwing = nullptr;
+        EndAct();
+        sSlowFall = sSwim = sLeaving = sRunning = false;
     });
     COND_VB_SHOULD(VB_EXECUTE_PLAYER_ACTION_FUNC, sLoaded, {
         Player* p = va_arg(args, Player*);

@@ -12469,7 +12469,7 @@ void Player_Draw(Actor* thisx, PlayState* play2) {
             lod = 1;
         }
 
-        if (CVarGetInteger(CVAR_ENHANCEMENT("DisableLOD"), 0)) {
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DisableLOD"), 0) || JediMode_IsActive()) {
             lod = 0;
         }
 

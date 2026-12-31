@@ -1,4 +1,5 @@
 #include "global.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "vt.h"
 #include "textures/parameter_static/parameter_static.h"
 #include "textures/do_action_static/do_action_static.h"
@@ -5413,7 +5414,15 @@ void Interface_Draw(PlayState* play) {
             Interface_DrawMagicBar(play);
         }
 
+        s16 mapLift = JediMode_MinimapLift();
+        R_OW_MINIMAP_Y -= mapLift;
+        R_DGN_MINIMAP_Y -= mapLift;
+        R_COMPASS_OFFSET_Y += mapLift * 10;
         Minimap_Draw(play);
+        R_OW_MINIMAP_Y += mapLift;
+        R_DGN_MINIMAP_Y += mapLift;
+        R_COMPASS_OFFSET_Y -= mapLift * 10;
+        JediMode_DrawHud(play);
 
         if ((R_PAUSE_MENU_MODE != 2) && (R_PAUSE_MENU_MODE != 3)) {
             if (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0)) {
