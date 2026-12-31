@@ -9,6 +9,7 @@
 #include "soh/ShipInit.hpp"
 #include "soh/frame_interpolation.h"
 #include "soh/cvar_prefixes.h"
+#include "soh/Enhancements/audio/AudioSettings.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/Context.h>
 #include <ship/window/Window.h>
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -71,10 +73,20 @@ constexpr int kUpper = 10;       // limbs from here up are the upper body
 constexpr float kChildScale = 0.6923f;
 constexpr int kFadeTicks = 4;
 
+struct Event { // a sound a move makes when it reaches a frame
+    std::string sound;
+    int frame, low, high, chance;
+    bool legs, heavy;
+};
 struct Clip {
     int frames;
     float fps;
     const s16* data;
+    std::vector<Event> events;
+};
+struct Sound {
+    const s16* data;
+    u32 length;
 };
 struct Tex {
     int w, h;
@@ -98,6 +110,7 @@ std::vector<u8> sPak;
 std::unordered_map<std::string, Clip> sClips;
 std::unordered_map<std::string, Tex> sTex;
 std::unordered_map<std::string, Hilt> sHilts;
+std::unordered_map<std::string, Sound> sSounds;
 bool sLoaded = false;
 int sHandOver = 0; // ticks the game gets to take an item out by itself
 
@@ -118,6 +131,85 @@ float sExtend = 0.0f; // 0 = blade in, 1 = fully out
 Pose sPose;
 bool sPoseValid = false;
 bool sKeyWas[32];
+
+// Sounds are mixed straight into the game's own output, on its audio thread. Two sounds on the same channel replace each
+// other, except on AUTO, and the two loops only last as long as they keep being asked for.
+enum Channel { AUTO, WEAPON, BODY };
+enum LoopSlot { HUM, FLYING, LOOP_MAX };
+struct Voice {
+    const Sound* sound = nullptr;
+    u32 at = 0;
+    Channel channel = AUTO;
+};
+struct Loop {
+    const Sound* sound = nullptr;
+    u32 at = 0;
+    int fresh = 0; // blocks of sound left before it falls silent
+    float left = 0.0f, right = 0.0f, nowLeft = 0.0f, nowRight = 0.0f;
+};
+std::mutex sSoundLock;
+Voice sVoices[24];
+Loop sLoops[LOOP_MAX];
+
+void PlaySound(const std::string& name, Channel channel = AUTO) {
+    auto it = sSounds.find(name);
+    if (it == sSounds.end()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(sSoundLock);
+    Voice* use = nullptr;
+    for (Voice& v : sVoices) {
+        if (channel != AUTO && v.sound != nullptr && v.channel == channel) {
+            use = &v;
+            break;
+        }
+        if (use == nullptr && v.sound == nullptr) {
+            use = &v;
+        }
+    }
+    if (use != nullptr) {
+        *use = { &it->second, 0, channel };
+    }
+}
+
+int Pick(int low, int high) {
+    return low + std::min((int)(Rand_ZeroOne() * (float)(high - low + 1)), high - low);
+}
+
+void PlayOneOf(const std::string& name, int low, int high, Channel channel = AUTO) {
+    PlaySound(name + std::to_string(Pick(low, high)), channel);
+}
+
+void KeepLoop(LoopSlot slot, const char* name, float left, float right) {
+    auto it = sSounds.find(name);
+    if (it == sSounds.end()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(sSoundLock);
+    Loop& l = sLoops[slot];
+    if (l.sound != &it->second) {
+        l.sound = &it->second;
+        l.at = 0;
+    }
+    l.left = left;
+    l.right = right;
+    l.fresh = 9; // three blocks a tick, so this rides out a slow frame or two
+}
+
+// The Force. Nothing raises it above 100.
+float sForce = 100.0f;
+int sForceWait = 0;  // ticks before it starts to come back
+int sForceFlash = 0; // ticks the gauge still blinks red after asking for too much
+
+bool SpendForce(float cost, float need) {
+    if (sForce < need) {
+        sForceFlash = 20;
+        return false;
+    }
+    sForce = std::max(0.0f, sForce - cost);
+    sForceWait = 10;
+    return true;
+}
 
 // One body half playing one clip, with a short blend whenever the clip changes.
 struct Track {
@@ -315,7 +407,7 @@ bool Load() {
     }
     sPak.assign(std::istreambuf_iterator<char>(f), {});
     size_t o = 4;
-    bool ok = sPak.size() > 16 && memcmp(sPak.data(), "JLK2", 4) == 0;
+    bool ok = sPak.size() > 16 && memcmp(sPak.data(), "JLK3", 4) == 0;
     auto read = [&](void* dst, size_t n) {
         if (!ok || o + n > sPak.size()) {
             ok = false;
@@ -336,7 +428,7 @@ bool Load() {
         const float fps = fl();
         const u32 off = u();
         if (frames > 0 && frames < 10000 && off % 2 == 0 && fits(off, frames * kFrameValues * 2)) {
-            sClips[id] = { (int)frames, fps, (const s16*)&sPak[off] };
+            sClips[id] = { (int)frames, fps, (const s16*)&sPak[off], {} };
         }
     }
     for (u32 n = u(); ok && n > 0; n--) {
@@ -376,6 +468,24 @@ bool Load() {
         }
         sHilts[id] = std::move(h);
         BuildHilt(sHilts[id], tris);
+    }
+    for (u32 n = u(); ok && n > 0; n--) {
+        const std::string id = name();
+        const u32 length = u(), off = u();
+        if (length > 0 && length < 32000 * 60 && off % 2 == 0 && fits(off, (size_t)length * 2)) {
+            sSounds[id] = { (const s16*)&sPak[off], length };
+        }
+    }
+    for (u32 n = u(); ok && n > 0; n--) {
+        const std::string id = name(), sound = name();
+        u16 frame;
+        u8 b[6];
+        read(&frame, 2);
+        read(b, 6);
+        auto it = sClips.find(id);
+        if (ok && it != sClips.end()) {
+            it->second.events.push_back({ sound, frame, b[1], b[2], b[3], b[0] == 1, sound == "step" && b[1] != 0 });
+        }
     }
     for (int i = 0; i < BLADE_TYPE_MAX; i++) {
         ok = ok && sClips.count(kStance[i]);
@@ -465,6 +575,8 @@ void SetPhase(Phase phase, const Clip* clip) {
 void StartSwing(Player* p) {
     SetPhase(SWING, Find(SwingName('A', kSide[sFrom], kSide[kSwingEnd[sFrom]])));
     p->meleeWeaponInfo[1].active = p->meleeWeaponInfo[2].active = 0;
+    const int first = sType != SINGLE ? 4 : sStyle * 3 - 2; // three sounds each for fast, medium and strong
+    PlayOneOf("saber/saberhup", first, first + 2, WEAPON);
     sChain++;
 }
 
@@ -497,6 +609,9 @@ void UpdateSwing(Player* p, bool attackHeld, bool attackPressed) {
             const std::string g = std::to_string(StyleGroup());
             const std::string home = sType == SINGLE ? "1" : g;
             SetPhase(WINDUP, Find("BOTH_S" + g + "_S" + home + "_" + kSide[sFrom]));
+            if (sType == SINGLE && sStyle == 3) {
+                PlayOneOf("saber/saberhup", 1, 3, WEAPON);
+            }
         }
         return;
     }
@@ -565,6 +680,7 @@ void UpdateThrow(Player* p, bool held) {
     const Vec3f d = { goal.x - sThrowPos.x, goal.y - sThrowPos.y, goal.z - sThrowPos.z };
     const float dist = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
     if (sThrow == COMING && dist <= step) {
+        PlaySound("saber/saber_catch");
         sThrow = HELD;
         return;
     }
@@ -574,8 +690,13 @@ void UpdateThrow(Player* p, bool held) {
         Vec3f stop;
         const bool wall = CameraLine(sThrowPos, next, &stop);
         sThrowPos = stop;
-        if (wall || (sThrowTicks >= 5 && !held) || sThrowTicks > 100) {
+        // It stays out for a second at least. Ten points a second drain away while it does, and it comes home when they run out.
+        if (wall || (sThrowTicks >= 20 && !held)) {
             sThrow = COMING;
+        } else if (sThrowTicks % 2 == 0 && sForce < 1.0f) {
+            sThrow = COMING;
+        } else if (sThrowTicks % 2 == 0) {
+            SpendForce(1.0f, 1.0f);
         }
     } else {
         sThrowPos = next; // passes through things on the way back so it can never get stuck
@@ -750,6 +871,11 @@ bool StartAct(Player* p, Act act, const std::string& name) {
     sActF = sMoveF;
     sActR = sMoveR;
     sLand = 0;
+    if (act == ATTACK) {
+        PlayOneOf("saber/saberhup", 1, 3, WEAPON);
+    } else if (act == ROLL) {
+        PlaySound("player/roll1", BODY);
+    }
     return true;
 }
 
@@ -1055,6 +1181,7 @@ bool FollowWall(Player* p, bool jumpPressed) {
             sVelX = dir.x * -200.0f;
             sVelZ = dir.z * -200.0f;
             Launch(p, 336.0f);
+            PlaySound("force/jump", BODY);
             sForced = sJumpHeld = true;
             EndAct();
         }
@@ -1274,6 +1401,9 @@ void Move(Player* p) {
         // Coming down.
         if (ground && sAir) {
             sAir = false;
+            if (sAirTicks > 8) {
+                PlaySound("player/land1");
+            }
             const bool hard = sFallSpeed * sFallSpeed * 0.0001f > 10.0f;
             const bool backward = sActName.rfind("BOTH_FLIP_B", 0) == 0;
             const bool airKick = sAct == KICK && sActName.find("_AIR") != std::string::npos;
@@ -1310,7 +1440,9 @@ void Move(Player* p) {
         if (sCrouch && !wasCrouch && sRunning && sAct == NO_ACT && !Swinging()) {
             TryRoll(p);
         }
-        if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && !TryWallJump(p)) {
+        if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && TryWallJump(p)) {
+            PlaySound("force/jump", BODY);
+        } else if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP)) {
             Launch(p, 225.0f);
             sAirClip = sMoveF > 0 ? "BOTH_JUMP1" : sMoveR < 0 ? "BOTH_JUMPLEFT1" : sMoveR > 0 ? "BOTH_JUMPRIGHT1" : "BOTH_JUMP1";
         } else if (!ground && !sAir) { // walked off a ledge
@@ -1335,6 +1467,9 @@ void Move(Player* p) {
                     p->actor.velocity.y = 0.0f; // as high as this level goes
                 }
                 if (height > 32.0f) {
+                    if (!sForced) {
+                        PlaySound("force/jump", BODY);
+                    }
                     sForced = true;
                     if (!sFlipped && sAct == NO_ACT && (sMoveF != 0 || sMoveR != 0)) {
                         sFlipped = true;
@@ -1402,17 +1537,19 @@ void Move(Player* p) {
 
     if (sType != STAFF && altPressed && !Swinging() && (sAct == NO_ACT || (sAct == FLIP && Left() <= 0.0f)) &&
         sThrow == HELD && sExtend >= 1.0f) {
-        sThrow = AWAY;
-        sThrowPos = sHandPos;
-        sThrowTicks = 0;
-        p->meleeWeaponInfo[1].active = 0;
+        if (SpendForce(10.0f, 20.0f)) { // ten to throw it, but not without twenty to spare
+            sThrow = AWAY;
+            sThrowPos = sHandPos;
+            sThrowTicks = 0;
+            p->meleeWeaponInfo[1].active = 0;
+        }
     }
     UpdateThrow(p, alt);
     UpdateSwing(p, held && sExtend >= 1.0f, attackPressed && sExtend >= 1.0f);
     // Five quiet seconds with no fight on, then he fidgets, if this stance has one.
     const bool quiet = sMoveF == 0 && sMoveR == 0 && !jump && !crouch && !held && !alt && speed < 1.0f && ground && !sAir &&
                        !sSwim && sAct == NO_ACT && sPhase == READY && sThrow == HELD && sLand == 0 && target == nullptr;
-    if (!quiet || NearestEnemy(p, 600.0f) != nullptr) {
+    if (!quiet || NearestEnemy(p, 200.0f) != nullptr) {
         sIdleTicks = 0;
         sIdleClip = nullptr;
     } else if (sIdleClip != nullptr) {
@@ -1422,10 +1559,7 @@ void Move(Player* p) {
             sIdleTicks = -(int)(Rand_ZeroOne() * 40.0f);
         }
     } else if (++sIdleTicks > 100) {
-        const std::string stance = Stance();
-        sIdleClip = stance == "BOTH_STAND1"   ? Find("BOTH_STAND1IDLE1")
-                    : stance == "BOTH_STAND2" ? Find(Rand_ZeroOne() < 0.5f ? "BOTH_STAND2IDLE1" : "BOTH_STAND2IDLE2")
-                                              : nullptr;
+        sIdleClip = Find(!sLit ? "BOTH_STAND1IDLE1" : Rand_ZeroOne() < 0.5f ? "BOTH_STAND2IDLE1" : "BOTH_STAND2IDLE2");
         sIdleFrame = 0.0f;
     }
     if (KeyPressed(11, !MenuOpen() && ImGui::IsMouseDown(ImGuiMouseButton_Middle))) {
@@ -1562,7 +1696,9 @@ void PickLegs(Player* p) {
         return;
     }
     if (sControl && sIdleClip != nullptr) {
-        Play(sLegs, sIdleClip, sIdleFrame);
+        // Only the medium stance has fidgets of its own. The others borrow its arm and head movements on top of their pose.
+        const bool own = !sLit || strcmp(Stance(), "BOTH_STAND2") == 0;
+        Play(sLegs, own ? sIdleClip : Find(Stance()), own ? sIdleFrame : 0.0f);
         Finish(sLegs, false);
         return;
     }
@@ -1668,6 +1804,102 @@ void PutAwayOldGear(Player* p) {
     }
 }
 
+// A footstep on whatever he is standing on.
+void Step(Player* p, bool heavy) {
+    static const char* const kFloor[] = { "dirt", "sand", "stone", "dirt", "water", "water", "water", "mud",
+                                          "grass", "metal", "wood", "stone", "stone", "stone", "dirt", "snow" };
+    static const bool kStep[] = { true, false, true, true, false, false, false, false,
+                                  true, true, false, true, true, true, true, true };
+    if (!(p->actor.bgCheckFlags & 1) && sAct != WALL_RUN && sAct != WALL_UP) {
+        return;
+    }
+    const int floor = std::min<int>(p->floorSfxOffset, 15);
+    PlayOneOf(std::string("step/") + kFloor[floor] + (heavy ? "_run" : kStep[floor] ? "_step" : "_walk"), 1, 4);
+}
+
+// Sounds go with the frames that went by since the last tick, whichever clip it is.
+void PlayEvents(Player* p, const Track& t, const Clip* was, float wasAt, bool legs) {
+    if (t.clip == nullptr || !sControl) {
+        return;
+    }
+    const bool same = t.clip == was, wrapped = same && t.frame < wasAt;
+    for (const Event& e : t.clip->events) {
+        const float f = (float)e.frame;
+        const bool passed = !same ? f <= t.frame : wrapped ? f > wasAt || f <= t.frame : f > wasAt && f <= t.frame;
+        if (e.legs != legs || !passed || (e.chance != 0 && Rand_ZeroOne() * 100.0f >= (float)e.chance)) {
+            continue;
+        }
+        if (e.sound == "step") {
+            Step(p, e.heavy);
+        } else if (e.sound.rfind("saber/", 0) == 0 && !sLit) {
+            continue;
+        } else if (e.high > 0) {
+            PlayOneOf(e.sound, e.low, e.high);
+        } else {
+            PlaySound(e.sound);
+        }
+    }
+}
+
+int sWallWait = 0;
+
+// What the blade, or a boot, met since the last tick. Link's own update wipes this, so it runs just before.
+void HitSounds(Player* p) {
+    static int hitWait = 0;
+    hitWait = std::max(0, hitWait - 1);
+    for (int i = 0; i < 2; i++) {
+        ColliderQuad& quad = p->meleeWeaponQuads[i];
+        if (sControl && (quad.base.atFlags & AT_HIT)) {
+            if (hitWait == 0) {
+                hitWait = 3;
+                if (sAct == KICK) {
+                    PlayOneOf("melee/punch", 1, 4);
+                } else if (quad.base.atFlags & AT_BOUNCED) {
+                    PlayOneOf("saber/saberblock", 1, 9);
+                } else {
+                    PlayOneOf("saber/saberhit", 1, 3);
+                }
+            }
+            quad.base.atFlags &= ~(AT_HIT | AT_BOUNCED);
+        }
+    }
+}
+
+void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
+    static bool wasOn = false;
+    if (on && sExtend == 0.0f) {
+        PlaySound("saber/saberon", WEAPON);
+    } else if (!on && wasOn && !scene) {
+        PlaySound(byHand ? "saber/saberoff" : "saber/saberoffquick", WEAPON);
+    }
+    wasOn = on;
+    if (on && (sThrow == HELD || sType == DUAL)) {
+        KeepLoop(HUM, "saber/saberhum4", 1.0f, 1.0f);
+    }
+    if (on && sThrow != HELD) { // fades with distance and leans to whichever side it is on
+        const View& v = gPlayState->view;
+        const Vec3f d = { sThrowPos.x - v.eye.x, sThrowPos.y - v.eye.y, sThrowPos.z - v.eye.z };
+        const float dist = std::max(1.0f, sqrtf(d.x * d.x + d.y * d.y + d.z * d.z));
+        const float yaw = atan2f(v.lookAt.x - v.eye.x, v.lookAt.z - v.eye.z);
+        const float side = (d.z * sinf(yaw) - d.x * cosf(yaw)) / dist; // 1 is straight to the right
+        const float loud = std::clamp(1.0f - (dist / kUnit - 256.0f) * 0.0008f, 0.0f, 1.0f);
+        KeepLoop(FLYING, sThrow == AWAY ? "saber/saberspin1" : "saber/saberhum4", loud * std::min(1.0f, 1.0f - side),
+                 loud * std::min(1.0f, 1.0f + side));
+    }
+    sWallWait = std::max(0, sWallWait - 1);
+    // The Force comes back ten points a second, but not while the saber is out there.
+    sForceWait = std::max(0, sForceWait - 1);
+    if (sThrow == HELD && sForceWait == 0) {
+        sForce = std::min(100.0f, sForce + 0.5f);
+    }
+    if (sForceFlash > 0) {
+        if (sForceFlash % 8 == 4) {
+            PlaySound("force/noforce");
+        }
+        sForceFlash--;
+    }
+}
+
 void SetType(int type, Player* p) {
     sType = type;
     sExtend = 0.0f;
@@ -1721,13 +1953,18 @@ void Update() {
     if (scene) {
         sExtend = 0.0f;
     }
+    UpdateSound(p, sLit && !hidden, scene, toggle);
     Math_StepToF(&sExtend, (sLit && !hidden) ? 1.0f : 0.0f, 0.2f);
     if (hidden || (!sControl && !CanPose(p))) {
         sPoseValid = sLegs.valid = sTorso.valid = false;
         return;
     }
+    const Clip *legs = sLegs.clip, *torso = sTorso.clip;
+    const float legsAt = sLegs.frame, torsoAt = sTorso.frame;
     PickLegs(p);
     PickTorso(p);
+    PlayEvents(p, sLegs, legs, legsAt, true);
+    PlayEvents(p, sTorso, torso, torsoAt, false);
     if (!sLegs.valid || !sTorso.valid) {
         return;
     }
@@ -1739,6 +1976,13 @@ void Update() {
         const Quat& was = sTorso.out.rot[2];
         const Quat over = Mul(sLegs.out.rot[2], { was.w, -was.x, -was.y, -was.z });
         sPose.rot[kUpper] = Mul(over, sPose.rot[kUpper]);
+    }
+    if (sControl && sIdleClip != nullptr && sLit && strcmp(Stance(), "BOTH_STAND2") != 0) {
+        const Pose rest = Sample(*sIdleClip, 0.0f), now = Sample(*sIdleClip, sIdleFrame);
+        for (int l = kUpper; l < kLimbs; l++) {
+            const Quat& r = rest.rot[l];
+            sPose.rot[l] = Mul(Mul(now.rot[l], { r.w, -r.x, -r.y, -r.z }), sPose.rot[l]);
+        }
     }
     if (sControl && !sFixed && !sAir && !sSwim && sAct == NO_ACT && sMoveR != 0) {
         // Strafing turns the hips toward the way he is going while his chest stays facing forward.
@@ -1907,6 +2151,19 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
     if (length < 1.0f) {
         return;
     }
+    if (sControl && sWallWait == 0) { // it sizzles against anything solid; the floor only counts when he means it
+        CollisionPoly* poly = nullptr;
+        s32 bgId = 0;
+        Vec3f tip = wb, hit;
+        if (!Swinging() && sThrow == HELD) {
+            b = { start + dir * length * 0.95f, 0, 0 };
+            Matrix_MultVec3f(&b, &tip);
+        }
+        if (BgCheck_EntityLineTest1(&play->colCtx, &wa, &tip, &hit, &poly, true, true, true, true, &bgId)) {
+            PlayOneOf("saber/saberhitwall", 1, 3);
+            sWallWait = 2;
+        }
+    }
     if (sControl && (slot == 0 && sThrow != HELD ? true : sPhase == SWING || sAct == ATTACK)) {
         b = { start + dir * length, 0, 0 };
         Matrix_MultVec3f(&b, &wb);
@@ -2070,6 +2327,7 @@ static void TakeGuardHits(Player* p) {
     p->actor.colChkInfo.damage = 0;
     static const char* const kSides[] = { "T_", "TR", "TL", "BR", "BL" };
     const std::string g = std::to_string(StyleGroup() >= 6 ? StyleGroup() : 1);
+    PlayOneOf("saber/saberblock", 1, 9);
     SetPhase(PARRY, Find("BOTH_P" + g + "_S" + g + "_" + kSides[(int)(Rand_ZeroOne() * 4.99f)]));
 }
 
@@ -2082,6 +2340,7 @@ static void BeforeActor(void* ref, bool* should) {
     }
     Player* p = GET_PLAYER(gPlayState);
     if (actor == &p->actor) {
+        HitSounds(p);
         TakeGuardHits(p);
     } else if (actor->id == ACTOR_EN_NUTSBALL || actor->id == ACTOR_EN_OKUTA) {
         sRealShield = p->currentShield;
@@ -2105,6 +2364,42 @@ extern "C" s32 JediMode_IsActive(void) {
     return sActive && gPlayState != nullptr;
 }
 
+// Called on the audio thread for every block the game makes, 32 kHz stereo.
+extern "C" void JediMode_MixAudio(s16* samples, u32 frames) {
+    const float volume = 0.5f * AudioSettings_GetMasterVolume() * (float)CVarGetInteger(CVAR_SETTING("Volume.SFX"), 100) / 100.0f;
+    std::lock_guard<std::mutex> lock(sSoundLock);
+    auto add = [&](u32 i, float l, float r) {
+        samples[i * 2] = (s16)std::clamp((float)samples[i * 2] + l * volume, -32768.0f, 32767.0f);
+        samples[i * 2 + 1] = (s16)std::clamp((float)samples[i * 2 + 1] + r * volume, -32768.0f, 32767.0f);
+    };
+    for (Voice& v : sVoices) {
+        for (u32 i = 0; i < frames && v.sound != nullptr; i++) {
+            const float a = v.sound->data[v.at];
+            add(i, a, a);
+            if (++v.at >= v.sound->length) {
+                v.sound = nullptr;
+            }
+        }
+    }
+    for (Loop& l : sLoops) {
+        if (l.sound == nullptr) {
+            continue;
+        }
+        const float left = l.fresh > 0 ? l.left : 0.0f, right = l.fresh > 0 ? l.right : 0.0f;
+        l.fresh = std::max(0, l.fresh - 1);
+        for (u32 i = 0; i < frames; i++) { // slides to the new loudness so it never clicks
+            const float t = (float)(i + 1) / (float)frames, a = l.sound->data[l.at];
+            add(i, a * (l.nowLeft + (left - l.nowLeft) * t), a * (l.nowRight + (right - l.nowRight) * t));
+            l.at = (l.at + 1) % l.sound->length;
+        }
+        l.nowLeft = left;
+        l.nowRight = right;
+        if (l.fresh == 0 && left == 0.0f && right == 0.0f) {
+            l.sound = nullptr;
+        }
+    }
+}
+
 extern "C" s32 JediMode_IsControlling(void) {
     return sControl && gPlayState != nullptr;
 }
@@ -2113,8 +2408,12 @@ static bool HasGauge() {
     if (!sActive || gPlayState == nullptr) {
         return false;
     }
-    for (const char* n : { "style_fast", "style_med", "style_strong", "hud_frame", "hud_tic1", "hud_tic2", "hud_tic3", "hud_tic4",
-                           "digit_0", "digit_1" }) {
+    for (int i = 0; i < 10; i++) {
+        if (sTex.count("digit_" + std::to_string(i)) == 0) {
+            return false;
+        }
+    }
+    for (const char* n : { "style_fast", "style_med", "style_strong", "hud_frame", "hud_tic1", "hud_tic2", "hud_tic3", "hud_tic4" }) {
         if (sTex.count(n) == 0) {
             return false;
         }
@@ -2230,13 +2529,17 @@ extern "C" void JediMode_DrawHud(PlayState* play) {
     const Color_RGBA8 white = { 255, 255, 255, alpha };
     DrawPic(g, sTex["hud_frame"], right - 112.0f, top, 112.0f, 112.0f, white);
     static const float kTics[4][2] = { { -65.0f, -5.0f }, { -89.0f, 4.0f }, { -109.0f, 24.0f }, { -119.0f, 48.0f } };
-    for (int i = 0; i < 4; i++) {
-        DrawPic(g, sTex["hud_tic" + std::to_string(i + 1)], right + kTics[i][0], top + kTics[i][1], 56.0f, 56.0f, white);
+    const bool flash = sForceFlash > 0;
+    float value = sForce; // four arcs of 25, emptied from the top; the one in between fades
+    for (int i = 3; i >= 0 && value > 0.0f; i--, value -= 25.0f) {
+        const u8 a = (u8)((float)alpha * std::min(1.0f, value / 25.0f)), rest = flash ? 0 : 255;
+        DrawPic(g, sTex["hud_tic" + std::to_string(i + 1)], right + kTics[i][0], top + kTics[i][1], 56.0f, 56.0f, { 255, rest, rest, a });
     }
-    const std::string power = "100";
+    const std::string power = std::to_string((int)sForce);
     float x = right - 107.0f + 6.0f * (float)(3 - power.size());
     for (char c : power) {
-        DrawPic(g, sTex[std::string("digit_") + c], x, top + 98.0f, 6.0f, 12.0f, { 92, 134, 184, alpha });
+        DrawPic(g, sTex[std::string("digit_") + c], x, top + 98.0f, 6.0f, 12.0f,
+                flash ? Color_RGBA8{ 255, 0, 0, alpha } : Color_RGBA8{ 92, 134, 184, alpha });
         x += 7.0f;
     }
     if (!sItem) {

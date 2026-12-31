@@ -117,6 +117,7 @@
 #include "soh/ShipInit.hpp"
 #include "soh/SohGui/SohModals.h"
 extern "C" s32 JediMode_IsActive(void);
+extern "C" void JediMode_MixAudio(s16* samples, u32 frames);
 
 #ifdef _MSC_VER
 #define strdup _strdup
@@ -1097,6 +1098,7 @@ void OTRAudio_Thread() {
         for (int i = 0; i < AUDIO_FRAMES_PER_UPDATE; i++) {
             AudioMgr_CreateNextAudioBuffer(audio_buffer + i * (num_audio_samples * NUM_AUDIO_CHANNELS),
                                            num_audio_samples);
+            JediMode_MixAudio(audio_buffer + i * (num_audio_samples * NUM_AUDIO_CHANNELS), num_audio_samples);
         }
 
         AudioPlayer_Play((u8*)audio_buffer,

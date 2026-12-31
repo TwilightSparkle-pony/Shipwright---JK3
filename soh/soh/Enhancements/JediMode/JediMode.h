@@ -14,6 +14,8 @@ s32 JediMode_IsControlling(void);
 // The corner gauge and the crosshair, and how far the minimap moves up to make room.
 void JediMode_DrawHud(PlayState* play);
 s16 JediMode_MinimapLift(void);
+// Adds the saber's sounds to a block of the game's own, on the audio thread.
+void JediMode_MixAudio(s16* samples, u32 frames);
 // The equipment page: which column of a row is worn, picking a saber (0 single, 1 dual, 2 staff), and its picture and name.
 s32 JediMode_EquipValue(s32 row);
 void JediMode_SelectSaber(s32 type);
