@@ -196,9 +196,217 @@ void KeepLoop(LoopSlot slot, const char* name, float left, float right) {
     l.fresh = 9; // three blocks a tick, so this rides out a slow frame or two
 }
 
+// Sparks, smoke and scorch marks, following Academy's own effect files. Sizes and speeds are in its units.
+enum FxKind { LINE, TAIL, PUFF };
+struct Fx {
+    FxKind kind;
+    const Tex* tex;
+    Vec3f pos, vel; // a line keeps its far end in vel
+    float gravity, bounce;
+    float size, sizeEnd, length, lengthEnd, alpha, alphaEnd;
+    int age, life; // ticks; negative age has not started
+    u32 id;
+};
+struct Mark {
+    Vec3f at, along, side, normal; // middle, and half its length and width
+    int age;
+    u8 heat, tint;
+    u32 id;
+};
+std::vector<Fx> sFx;
+std::vector<Mark> sMarks;
+u32 sFxId = 0;
+Vec3f sBladeMiddle;
+struct Contact { // where each blade touched something solid last
+    bool touching = false;
+    Vec3f at, normal;
+    float reach = 1.0f; // how much of the blade is left after being cut short
+};
+Contact sContact[2];
+
+float Between(float a, float b) {
+    return a + (b - a) * Rand_ZeroOne();
+}
+
+struct Range {
+    float low, high;
+    float operator()() const {
+        return Between(low, high);
+    }
+};
+struct Axes {
+    Vec3f f, r, u;
+    Vec3f operator()(float x, float y, float z) const {
+        return { f.x * x + r.x * y + u.x * z, f.y * x + r.y * y + u.y * z, f.z * x + r.z * y + u.z * z };
+    }
+};
+
+Axes Around(Vec3f f) {
+    const float n = sqrtf(f.x * f.x + f.y * f.y + f.z * f.z);
+    f = n > 0.001f ? Vec3f{ f.x / n, f.y / n, f.z / n } : Vec3f{ 0.0f, 1.0f, 0.0f };
+    Vec3f r = fabsf(f.y) < 0.9f ? Vec3f{ f.z, 0.0f, -f.x } : Vec3f{ 0.0f, -f.z, f.y };
+    const float m = sqrtf(r.x * r.x + r.y * r.y + r.z * r.z);
+    r = { r.x / m, r.y / m, r.z / m };
+    return { f, r, { f.y * r.z - f.z * r.y, f.z * r.x - f.x * r.z, f.x * r.y - f.y * r.x } };
+}
+
+Vec3f Anywhere() {
+    const float y = Between(-1.0f, 1.0f), w = Between(0.0f, 6.2832f), d = sqrtf(1.0f - y * y);
+    return { d * cosf(w), y, d * sinf(w) };
+}
+
+void Emit(FxKind kind, const char* tex, Vec3f pos, Vec3f vel, float gravity, float bounce, Range size, Range sizeEnd, Range length,
+          Range lengthEnd, Range alpha, float alphaEnd, Range life, float delay = 0.0f) {
+    auto it = sTex.find(tex);
+    if (it == sTex.end()) {
+        return;
+    }
+    if (sFx.size() >= 320) {
+        sFx.erase(sFx.begin(), sFx.begin() + 32);
+    }
+    sFx.push_back({ kind, &it->second, pos, vel, gravity, bounce, size(), sizeEnd(), length(), lengthEnd(), alpha(), alphaEnd,
+                    -(int)(delay / 50.0f), std::max(1, (int)(life() / 50.0f)), ++sFxId });
+}
+
+const char* AnySpark() {
+    return Rand_ZeroOne() < 0.5f ? "fx_spark" : "fx_spark2";
+}
+
+void SmokeFx(const Vec3f& at, const Axes& a, float k, bool black) {
+    for (int i = 0; i < 4; i++) {
+        const Vec3f o = a(4.0f * k, Between(-6.0f, 6.0f) * k, Between(-6.0f, 6.0f) * k);
+        const Vec3f v = a(Between(15.0f, 20.0f), Between(-12.0f, 12.0f), Between(-12.0f, 12.0f));
+        Emit(PUFF, black ? "fx_smoke" : "fx_steam", { at.x + o.x, at.y + o.y, at.z + o.z }, v, Between(12.0f, 32.0f), 0.0f,
+             { black ? 4.0f : 6.0f, black ? 10.0f : 14.0f }, { 12.0f, 24.0f }, { 0, 0 }, { 0, 0 },
+             { black ? 0.6f : 0.3f, black ? 0.6f : 0.4f }, 0.0f, { 800, 1200 }, Between(0.0f, 120.0f));
+    }
+}
+
+void SparkTails(const Vec3f& at, const Axes& a, int count, Range life, float backward, float bounce) {
+    for (int i = 0; i < count; i++) {
+        Emit(TAIL, "fx_spark", at, a(Between(backward, 250.0f), Between(-80.0f, 80.0f), Between(-80.0f, 80.0f)),
+             -Between(350.0f, 450.0f), bounce, { 0.3f, 0.4f }, { 0.3f, 0.4f }, { 4, 10 }, { 0.1f, 1 }, { 1, 1 }, 1.0f, life);
+    }
+}
+
+void SparkLines(const Vec3f& at, const Axes& a, int count, float near_, float far_) {
+    for (int i = 0; i < count; i++) {
+        Emit(LINE, AnySpark(), at, a(Between(near_, far_), Between(-10.0f, 10.0f), Between(-10.0f, 10.0f)), 0.0f, 0.0f,
+             { 0.2f, 0.5f }, { 0.2f, 0.5f }, { 0, 0 }, { 0, 0 }, { 0.25f, 1 }, 0.0f, { 100, 100 });
+    }
+}
+
+// A blade resting on or dragging over something solid. Academy starts one of these every frame, so about three a tick.
+void TouchFx(const Vec3f& at, const Vec3f& normal) {
+    const Axes a = Around(normal);
+    for (int i = 0; i < 3; i++) {
+        SparkLines(at, a, Pick(2, 4), 6.0f, 12.0f);
+        SparkTails(at, a, Pick(0, 1), { 700, 900 }, 120.0f, 0.0f);
+    }
+    Emit(PUFF, "fx_steam", at, a(Between(8.0f, 10.0f), Between(-6.0f, 6.0f), Between(-6.0f, 6.0f)), Between(6.0f, 12.0f), 0.0f,
+         { 2, 6 }, { 6, 12 }, { 0, 0 }, { 0, 0 }, { 0.2f, 0.4f }, 0.0f, { 900, 1000 });
+}
+
+// Cutting into something that is not alive.
+void CutFx(const Vec3f& at, const Vec3f& normal) {
+    const Axes a = Around(normal);
+    const float k = LINK_IS_ADULT ? 0.866f : 0.589f;
+    SparkLines(at, a, Pick(4, 6), 12.0f, 18.0f);
+    SparkTails(at, a, Pick(3, 6), { 600, 800 }, 120.0f, 0.3f);
+    for (int i = Pick(3, 5); i > 0; i--) {
+        Emit(PUFF, "fx_steam", at, a(Between(8.0f, 16.0f), Between(-12.0f, 12.0f), Between(-12.0f, 12.0f)), Between(12.0f, 24.0f),
+             0.0f, { 4, 12 }, { 12, 24 }, { 0, 0 }, { 0, 0 }, { 0.2f, 0.4f }, 0.0f, { 800, 1000 });
+    }
+    SmokeFx(at, a, k, true);
+    SmokeFx(at, a, k, false);
+}
+
+// Cutting into something alive.
+void FleshFx(const Vec3f& at) {
+    for (int i = 0; i < 8; i++) {
+        const Axes a = Around(Anywhere());
+        const bool small = i < 3;
+        Emit(PUFF, "fx_ember", at, a(Between(90.0f, small ? 120.0f : 150.0f), Between(-80.0f, 80.0f), Between(-80.0f, 80.0f)),
+             -Between(200.0f, 400.0f), 0.0f, { small ? 0.5f : 1.0f, small ? 0.6f : 1.2f }, { 1, 1 }, { 0, 0 }, { 0, 0 }, { 1, 1 },
+             0.0f, { 300, 800 });
+    }
+    for (int i = 0; i < 2; i++) {
+        Emit(PUFF, "fx_smoke", at, { Between(-10.0f, 10.0f), Between(20.0f, 30.0f), Between(-10.0f, 10.0f) }, Between(20.0f, 30.0f),
+             0.0f, { 5, 7 }, { 13, 20 }, { 0, 0 }, { 0, 0 }, { 1, 1 }, 0.0f, { 500, 800 });
+    }
+}
+
+// Blade against blade, or a blow turned aside.
+void BlockFx(const Vec3f& at) {
+    const Axes up = Around({ 0.0f, 1.0f, 0.0f });
+    const float k = LINK_IS_ADULT ? 0.866f : 0.589f;
+    for (int i = Pick(5, 8); i > 0; i--) {
+        const Vec3f d = Anywhere();
+        const float v = Between(150.0f, 350.0f);
+        Emit(TAIL, "fx_spark", { at.x + d.x * 6.0f * k, at.y + d.y * 6.0f * k, at.z + d.z * 6.0f * k },
+             { d.x * v, d.y * v, d.z * v }, 0.0f, 0.0f, { 0.3f, 0.5f }, { 0.3f, 0.5f }, { 4, 4 }, { 16, 28 }, { 1, 1 }, 0.0f,
+             { 200, 400 });
+    }
+    SparkTails(at, up, Pick(5, 8), { 700, 1100 }, -120.0f, 0.3f);
+    SmokeFx(at, up, k, false);
+}
+
+// Joins where the blade was to where it is now with a glowing scorch.
+void AddMark(const Vec3f& a, const Vec3f& b, const Vec3f& n, float k) {
+    Vec3f d = { b.x - a.x, b.y - a.y, b.z - a.z };
+    const float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z), r = 0.65f * k;
+    if (len < 0.3f * k) { // holding still only keeps it hot
+        if (!sMarks.empty()) {
+            sMarks.back().age = 0;
+        }
+        return;
+    }
+    d = { d.x / len, d.y / len, d.z / len };
+    const Vec3f side = { d.y * n.z - d.z * n.y, d.z * n.x - d.x * n.z, d.x * n.y - d.y * n.x };
+    const float half = len * 0.5f + r;
+    if (sMarks.size() >= 160) {
+        sMarks.erase(sMarks.begin(), sMarks.begin() + 16);
+    }
+    sMarks.push_back({ { (a.x + b.x) * 0.5f + n.x * 0.15f, (a.y + b.y) * 0.5f + n.y * 0.15f, (a.z + b.z) * 0.5f + n.z * 0.15f },
+                       { d.x * half, d.y * half, d.z * half },
+                       { side.x * r, side.y * r, side.z * r },
+                       n,
+                       0,
+                       (u8)Between(96.0f, 128.0f),
+                       (u8)Between(0.0f, 15.0f),
+                       ++sFxId });
+}
+
+void UpdateFx() {
+    const float k = LINK_IS_ADULT ? 0.866f : 0.589f;
+    for (Fx& f : sFx) {
+        if (++f.age <= 0 || f.kind == LINE) {
+            continue;
+        }
+        const Vec3f was = f.pos;
+        f.vel.y += f.gravity * 0.05f;
+        f.pos = { was.x + f.vel.x * k * 0.05f, was.y + f.vel.y * k * 0.05f, was.z + f.vel.z * k * 0.05f };
+        CollisionPoly* poly = nullptr;
+        s32 bgId = 0;
+        Vec3f hit;
+        if (f.bounce > 0.0f && BgCheck_EntityLineTest1(&gPlayState->colCtx, &f.pos, const_cast<Vec3f*>(&was), &hit, &poly, true,
+                                                       true, true, false, &bgId) && poly != nullptr) {
+            const Vec3f n = { COLPOLY_GET_NORMAL(poly->normal.x), COLPOLY_GET_NORMAL(poly->normal.y), COLPOLY_GET_NORMAL(poly->normal.z) };
+            const float into = f.vel.x * n.x + f.vel.y * n.y + f.vel.z * n.z;
+            f.vel = { (f.vel.x - 2.0f * into * n.x) * f.bounce, (f.vel.y - 2.0f * into * n.y) * f.bounce,
+                      (f.vel.z - 2.0f * into * n.z) * f.bounce };
+            f.pos = was;
+        }
+    }
+    sFx.erase(std::remove_if(sFx.begin(), sFx.end(), [](const Fx& f) { return f.age >= f.life; }), sFx.end());
+    for (Mark& m : sMarks) {
+        m.age++;
+    }
+    sMarks.erase(std::remove_if(sMarks.begin(), sMarks.end(), [](const Mark& m) { return m.age >= 200; }), sMarks.end());
+}
+
 // The Force. Nothing raises it above 100.
 float sForce = 100.0f;
-int sForceWait = 0;  // ticks before it starts to come back
 int sForceFlash = 0; // ticks the gauge still blinks red after asking for too much
 
 bool SpendForce(float cost, float need) {
@@ -207,7 +415,6 @@ bool SpendForce(float cost, float need) {
         return false;
     }
     sForce = std::max(0.0f, sForce - cost);
-    sForceWait = 10;
     return true;
 }
 
@@ -975,7 +1182,13 @@ bool TrySpecial(Player* p, bool attack, bool alt, bool crouch, bool jump, bool g
     const bool fast = sType == SINGLE && sStyle == 1, medium = sType == SINGLE && sStyle == 2;
     if (alt && ground && !crouch && !jump && sMoveF >= 0 && sMoveR == 0) { // both buttons: the style's showpiece
         static const char* const kSingle[] = { "", "BOTH_A1_SPECIAL", "BOTH_A2_SPECIAL", "BOTH_A3_SPECIAL" };
-        sThrow = HELD;
+        if (justThrown) { // both buttons were meant; the throw never happened
+            sThrow = HELD;
+            sForce = std::min(100.0f, sForce + 10.0f);
+        }
+        if (!SpendForce(50.0f, 50.0f)) {
+            return false;
+        }
         return StartAct(p, ATTACK, sType == DUAL ? "BOTH_A6_SABERPROTECT" : sType == STAFF ? "BOTH_A7_SOULCAL" : kSingle[sStyle]);
     }
     if (justThrown) {
@@ -1440,7 +1653,9 @@ void Move(Player* p) {
         if (sCrouch && !wasCrouch && sRunning && sAct == NO_ACT && !Swinging()) {
             TryRoll(p);
         }
-        if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && TryWallJump(p)) {
+        if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && sForce >= 10.0f &&
+            TryWallJump(p)) {
+            SpendForce(10.0f, 10.0f);
             PlaySound("force/jump", BODY);
         } else if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP)) {
             Launch(p, 225.0f);
@@ -1460,13 +1675,19 @@ void Move(Player* p) {
             if (jump && sJumpHeld && sJumped && p->actor.velocity.y > 0.0f && !sSlowFall && level > 0 && sAct != ATTACK) {
                 // Holding jump rides the Force upward at a steady climb. Letting go leaves an ordinary jump's push.
                 static const float kHeights[] = { 32.0f, 96.0f, 192.0f, 384.0f }, kStrengths[] = { 225.0f, 420.0f, 590.0f, 840.0f };
-                if (height < kHeights[level]) {
+                const bool power = height <= 32.0f || sForce > 0.0f;
+                if (!power && height < kHeights[level] - 32.0f) { // out of Force: only an ordinary jump's push is left
+                    p->actor.velocity.y = std::min(p->actor.velocity.y, 225.0f * k / 30.0f);
+                } else if (height < kHeights[level]) {
                     const float left = (kHeights[level] - height) / kHeights[level];
                     p->actor.velocity.y = (left * kStrengths[level] / 10.0f + 225.0f) * k / 30.0f;
                 } else {
                     p->actor.velocity.y = 0.0f; // as high as this level goes
                 }
-                if (height > 32.0f) {
+                if (height > 32.0f && (power || sForced)) {
+                    if (power && sAirTicks % 2 == 0) { // fifty points a second for as long as it lifts him
+                        SpendForce(5.0f, 1.0f);
+                    }
                     if (!sForced) {
                         PlaySound("force/jump", BODY);
                     }
@@ -1843,6 +2064,12 @@ void PlayEvents(Player* p, const Track& t, const Clip* was, float wasAt, bool le
 
 int sWallWait = 0;
 
+// Attacks that let the Force come back while they run.
+bool FreeMove(const std::string& n) {
+    return n == "BOTH_ROLL_STAB" || n == "BOTH_LUNGE2_B__T_" || n == "BOTH_A2_STABBACK1" || n == "BOTH_ATTACK_BACK" ||
+           n == "BOTH_CROUCHATTACKBACK1" || n == "BOTH_SPINATTACK6" || n == "BOTH_SPINATTACK7";
+}
+
 // What the blade, or a boot, met since the last tick. Link's own update wipes this, so it runs just before.
 void HitSounds(Player* p) {
     static int hitWait = 0;
@@ -1866,6 +2093,7 @@ void HitSounds(Player* p) {
 }
 
 void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
+    UpdateFx();
     static bool wasOn = false;
     if (on && sExtend == 0.0f) {
         PlaySound("saber/saberon", WEAPON);
@@ -1887,9 +2115,10 @@ void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
                  loud * std::min(1.0f, 1.0f + side));
     }
     sWallWait = std::max(0, sWallWait - 1);
-    // The Force comes back ten points a second, but not while the saber is out there.
-    sForceWait = std::max(0, sForceWait - 1);
-    if (sThrow == HELD && sForceWait == 0) {
+    // The Force comes back ten points a second, but not while the saber is out there or in the middle of acrobatics.
+    const bool using_ = sThrow != HELD || (sAir && sForced) || sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ||
+                        sAct == WALL_GRAB || (sAct == ATTACK && !FreeMove(sActName));
+    if (!using_) {
         sForce = std::min(100.0f, sForce + 0.5f);
     }
     if (sForceFlash > 0) {
@@ -2151,17 +2380,43 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
     if (length < 1.0f) {
         return;
     }
-    if (sControl && sWallWait == 0) { // it sizzles against anything solid; the floor only counts when he means it
+    Contact& c = sContact[slot];
+    c.reach = std::min(1.0f, c.reach + 0.2f); // grows back once it is clear
+    if (sControl) {
+        // It sparks and sizzles against anything solid, and gets no further than that. The floor only counts when he means it.
+        const float full = length;
+        length *= c.reach;
         CollisionPoly* poly = nullptr;
         s32 bgId = 0;
-        Vec3f tip = wb, hit;
-        if (!Swinging() && sThrow == HELD) {
-            b = { start + dir * length * 0.95f, 0, 0 };
-            Matrix_MultVec3f(&b, &tip);
+        Vec3f tip, hit;
+        b = { start + dir * length * (Swinging() || sThrow != HELD ? 1.0f : 0.95f), 0, 0 };
+        Matrix_MultVec3f(&b, &tip);
+        if (BgCheck_EntityLineTest1(&play->colCtx, &wa, &tip, &hit, &poly, true, true, true, true, &bgId) && poly != nullptr) {
+            const Vec3f n = { COLPOLY_GET_NORMAL(poly->normal.x), COLPOLY_GET_NORMAL(poly->normal.y), COLPOLY_GET_NORMAL(poly->normal.z) };
+            const float whole = Math_Vec3f_DistXYZ(&wa, &tip);
+            length *= whole > 0.0f ? std::clamp(Math_Vec3f_DistXYZ(&wa, &hit) / whole, 0.02f, 1.0f) : 1.0f;
+            c.reach = length / full;
+            if (sType != STAFF || Rand_ZeroOne() < 0.5f) {
+                TouchFx(hit, n);
+                if (sWallWait == 0) {
+                    PlayOneOf("saber/saberhitwall", 1, 3);
+                    sWallWait = 2;
+                }
+            }
+            if (c.touching && bgId == BGCHECK_SCENE && Math_Vec3f_DistXYZ(&c.at, &hit) < 60.0f &&
+                c.normal.x * n.x + c.normal.y * n.y + c.normal.z * n.z > 0.9f) {
+                AddMark(c.at, hit, n, BodyUnit());
+            }
+            c.touching = true;
+            c.at = hit;
+            c.normal = n;
+        } else {
+            c.touching = false;
         }
-        if (BgCheck_EntityLineTest1(&play->colCtx, &wa, &tip, &hit, &poly, true, true, true, true, &bgId)) {
-            PlayOneOf("saber/saberhitwall", 1, 3);
-            sWallWait = 2;
+        b = { start + dir * length, 0, 0 };
+        Matrix_MultVec3f(&b, &wb);
+        if (slot == 0) {
+            sBladeMiddle = Lerp(wa, wb, 0.5f);
         }
     }
     if (sControl && (slot == 0 && sThrow != HELD ? true : sPhase == SWING || sAct == ATTACK)) {
@@ -2186,6 +2441,121 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
 }
 
 } // namespace
+
+// Outside the namespace because OPEN_DISPS declares game functions where it is used.
+static void DrawFx(PlayState* play) {
+    if (sFx.empty() && sMarks.empty()) {
+        return;
+    }
+    static Vtx quad[4]; // two units across; the matrix does the rest
+    for (int i = 0; i < 4; i++) {
+        quad[i] = {};
+        quad[i].v.ob[0] = (i & 1) ? 100 : -100;
+        quad[i].v.ob[1] = (i & 2) ? 100 : -100;
+        quad[i].v.tc[0] = (i & 1) ? 63 * 32 : 0;
+        quad[i].v.tc[1] = (i & 2) ? 63 * 32 : 0;
+        quad[i].v.cn[0] = quad[i].v.cn[1] = quad[i].v.cn[2] = quad[i].v.cn[3] = 255;
+    }
+    static Vtx strip[4]; // a scorch only uses the middle band of its picture
+    for (int i = 0; i < 4; i++) {
+        strip[i] = quad[i];
+        strip[i].v.tc[0] = (i & 1) ? 44 * 32 : 20 * 32;
+        strip[i].v.tc[1] = (i & 2) ? 39 * 32 : 25 * 32;
+    }
+    const float k = BodyUnit();
+    OPEN_DISPS(play->state.gfxCtx);
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    Gfx* g = POLY_XLU_DISP;
+    gSPClearGeometryMode(g++, G_LIGHTING | G_FOG | G_CULL_BOTH);
+    gDPSetCombineMode(g++, G_CC_MODULATEIA_PRIM, G_CC_PASS2);
+    const Tex* loaded = nullptr;
+    auto draw = [&](const Tex* t, Vtx* v, const Vec3f& at, const Vec3f& x, const Vec3f& y, const Color_RGBA8& c, u32 id, const void* key) {
+        if (t != loaded) {
+            LoadTex(g, *t);
+            loaded = t;
+        }
+        FrameInterpolation_RecordOpenChild(key, (int)id);
+        MtxF m = {};
+        m.xx = x.x * 0.01f, m.yx = x.y * 0.01f, m.zx = x.z * 0.01f;
+        m.xy = y.x * 0.01f, m.yy = y.y * 0.01f, m.zy = y.z * 0.01f;
+        m.zz = 0.01f;
+        m.xw = at.x, m.yw = at.y, m.zw = at.z, m.ww = 1.0f;
+        Matrix_Push();
+        Matrix_Put(&m);
+        gSPMatrix(g++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        Matrix_Pop();
+        FrameInterpolation_RecordCloseChild();
+        gDPPipeSync(g++);
+        gDPSetPrimColor(g++, 0, 0, c.r, c.g, c.b, c.a);
+        gSPVertex(g++, (uintptr_t)v, 4, 0);
+        gSP2Triangles(g++, 0, 1, 2, 0, 1, 3, 2, 0);
+    };
+    if (sTex.count("fx_scorch") && sTex.count("fx_glow")) {
+        gDPSetRenderMode(g++, G_RM_PASS, G_RM_ZB_XLU_DECAL2);
+        const Tex *scorch = &sTex["fx_scorch"], *glow = &sTex["fx_glow"];
+        auto fade = [](int left) { return (u8)(255 * std::clamp(left, 0, 20) / 20); };
+        for (const Mark& m : sMarks) {
+            draw(scorch, strip, m.at, m.along, m.side, { 255, 255, 255, fade(200 - m.age) }, m.id, &sMarks);
+        }
+        for (const Mark& m : sMarks) {
+            if (m.age < 30) { // still hot
+                draw(glow, strip, m.at, m.along, m.side, { 235, m.heat, m.tint, fade(30 - m.age) }, m.id, &sFxId);
+            }
+        }
+    }
+    gDPPipeSync(g++);
+    gDPSetRenderMode(g++, G_RM_PASS, G_RM_ZB_CLD_SURF2);
+    const View& v = play->view;
+    const Axes eye = Around({ v.lookAt.x - v.eye.x, v.lookAt.y - v.eye.y, v.lookAt.z - v.eye.z });
+    for (const Fx& f : sFx) {
+        if (f.age < 0) {
+            continue;
+        }
+        const float t = std::min(1.0f, (float)f.age / (float)f.life);
+        const float size = (f.size + (f.sizeEnd - f.size) * t) * k;
+        const Color_RGBA8 c = { 255, 255, 255, (u8)(255.0f * std::clamp(f.alpha + (f.alphaEnd - f.alpha) * t, 0.0f, 1.0f)) };
+        if (f.kind == PUFF) {
+            draw(f.tex, quad, f.pos, { eye.r.x * size, eye.r.y * size, eye.r.z * size },
+                 { eye.u.x * size, eye.u.y * size, eye.u.z * size }, c, f.id, &sFx);
+            continue;
+        }
+        Vec3f d = f.vel;
+        float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+        if (len < 0.01f) {
+            continue;
+        }
+        d = { d.x / len, d.y / len, d.z / len };
+        // A line reaches out from the start; a tail trails behind as it flies.
+        const float half = 0.5f * k * (f.kind == LINE ? len : -(f.length + (f.lengthEnd - f.length) * t));
+        const Vec3f at = { f.pos.x + d.x * half, f.pos.y + d.y * half, f.pos.z + d.z * half };
+        Vec3f s = { d.y * eye.f.z - d.z * eye.f.y, d.z * eye.f.x - d.x * eye.f.z, d.x * eye.f.y - d.y * eye.f.x };
+        const float n = std::max(0.05f, sqrtf(s.x * s.x + s.y * s.y + s.z * s.z));
+        draw(f.tex, quad, at, { d.x * half, d.y * half, d.z * half }, { s.x / n * size, s.y / n * size, s.z / n * size }, c, f.id,
+             &sFx);
+    }
+    gDPPipeSync(g++);
+    POLY_XLU_DISP = g;
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+// Where a blow landed, from the game's own hit handling. True when a blade did it, so the usual flash and clang are left out.
+extern "C" s32 JediMode_HitSparks(const ColliderInfo* weapon, const Vec3f* at, s32 alive) {
+    if (!sControl || gPlayState == nullptr || sAct == KICK) {
+        return false;
+    }
+    Player* p = GET_PLAYER(gPlayState);
+    if (weapon != &p->meleeWeaponQuads[0].info && weapon != &p->meleeWeaponQuads[1].info) {
+        return false;
+    }
+    if (alive) {
+        FleshFx(*at);
+    } else {
+        CutFx(*at, { p->actor.world.pos.x - at->x, 10.0f, p->actor.world.pos.z - at->z });
+        PlaySound("cargoexplode");
+    }
+    return true;
+}
 
 // Outside the namespace because OPEN_DISPS declares game functions where it is used.
 static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, int hand) {
@@ -2328,6 +2698,7 @@ static void TakeGuardHits(Player* p) {
     static const char* const kSides[] = { "T_", "TR", "TL", "BR", "BL" };
     const std::string g = std::to_string(StyleGroup() >= 6 ? StyleGroup() : 1);
     PlayOneOf("saber/saberblock", 1, 9);
+    BlockFx(sBladeMiddle);
     SetPhase(PARRY, Find("BOTH_P" + g + "_S" + g + "_" + kSides[(int)(Rand_ZeroOne() * 4.99f)]));
 }
 
@@ -2572,6 +2943,9 @@ extern "C" s32 JediMode_IsPosing(Player* player) {
 }
 
 extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex) {
+    if (limbIndex == PLAYER_LIMB_ROOT && sActive && player == GET_PLAYER(play) && player->actor.scale.y > 0.0f) {
+        DrawFx(play);
+    }
     // sSwapped is only set for the real player, so pause-screen and Dark Link drawing are unaffected.
     if (!sSwapped || player != GET_PLAYER(play) || player->actor.scale.y < 0.0f) {
         return;
@@ -2606,6 +2980,9 @@ static void Register() {
     COND_HOOK(OnActorUpdate, sLoaded, AfterActor);
     COND_HOOK(OnSceneInit, sLoaded, [](int16_t) {
         sControl = sCamValid = sFixed = false;
+        sFx.clear();
+        sMarks.clear();
+        sContact[0] = sContact[1] = {};
         sThrow = HELD;
         sPhase = READY;
         sSwing = nullptr;

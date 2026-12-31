@@ -1686,6 +1686,13 @@ void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atIn
     if (ac->actor != NULL) {
         sBloodFuncs[sHitInfo[ac->colType].blood](play, ac, hitPos);
     }
+    if (JediMode_HitSparks(atInfo, hitPos,
+                           ac->actor != NULL && sHitInfo[ac->colType].effect != HIT_SOLID &&
+                               sHitInfo[ac->colType].effect != HIT_WOOD &&
+                               (ac->actor->category == ACTORCAT_ENEMY || ac->actor->category == ACTORCAT_BOSS ||
+                                ac->actor->category == ACTORCAT_NPC))) {
+        return;
+    }
     if (ac->actor != NULL) {
         if (sHitInfo[ac->colType].effect == HIT_SOLID) {
             CollisionCheck_HitSolid(play, atInfo, ac, hitPos);
