@@ -8,6 +8,7 @@
 #include "objects/object_kibako2/object_kibako2.h"
 #include "overlays/effects/ovl_Effect_Ss_Kakera/z_eff_ss_kakera.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 
 #define FLAGS 0
 
@@ -146,7 +147,7 @@ void ObjKibako2_Destroy(Actor* thisx, PlayState* play) {
 
 void ObjKibako2_Idle(ObjKibako2* this, PlayState* play) {
     if ((this->collider.base.acFlags & AC_HIT) || (this->dyna.actor.home.rot.z != 0) ||
-        func_80033684(play, &this->dyna.actor) != NULL) {
+        func_80033684(play, &this->dyna.actor) != NULL || JediMode_Smashed(&this->dyna.actor)) {
         ObjKibako2_Break(this, play);
         SoundSource_PlaySfxAtFixedWorldPos(play, &this->dyna.actor.world.pos, 20, NA_SE_EV_WOODBOX_BREAK);
         this->dyna.actor.flags |= ACTOR_FLAG_UPDATE_CULLING_DISABLED;

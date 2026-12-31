@@ -1449,7 +1449,7 @@ s32 CollisionCheck_SkipBump(ColliderInfo* info) {
  * If the AT element has no dmgFlags in common with the AC element, no collision happens.
  */
 s32 CollisionCheck_NoSharedFlags(ColliderInfo* atInfo, ColliderInfo* acInfo) {
-    if (!(atInfo->toucher.dmgFlags & acInfo->bumper.dmgFlags)) {
+    if (!(atInfo->toucher.dmgFlags & acInfo->bumper.dmgFlags) && !JediMode_Cuts(atInfo, acInfo)) {
         return 1;
     }
     return 0;

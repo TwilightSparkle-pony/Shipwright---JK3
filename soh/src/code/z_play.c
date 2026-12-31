@@ -1525,6 +1525,7 @@ void Play_Draw(PlayState* play) {
 
         if ((HREG(80) != 10) || (HREG(85) != 0)) {
             Actor_DrawAll(play, &play->actorCtx);
+            JediMode_DrawBlades(play);
         }
 
         if ((HREG(80) != 10) || (HREG(86) != 0)) {

@@ -1,4 +1,5 @@
 #include "global.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include <libultraship/libultra.h>
 #include "vt.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
@@ -927,7 +928,7 @@ void Environment_Update(PlayState* play, EnvironmentContext* envCtx, LightContex
         if ((pauseCtx->state == 0) && (gameOverCtx->state == GAMEOVER_INACTIVE)) {
             if (((msgCtx->msgLength == 0) && (msgCtx->msgMode == 0)) ||
                 (((void)0, gSaveContext.gameMode) == GAMEMODE_END_CREDITS)) {
-                if ((envCtx->unk_1A == 0) && !FrameAdvance_IsEnabled(play) &&
+                if ((envCtx->unk_1A == 0) && !FrameAdvance_IsEnabled(play) && JediMode_WorldRuns() &&
                     (play->transitionMode == TRANS_MODE_OFF || ((void)0, gSaveContext.gameMode) != GAMEMODE_NORMAL)) {
 
                     if (IS_DAY || gTimeSpeed >= 0x190) {

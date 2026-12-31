@@ -16,6 +16,10 @@ void JediMode_DrawHud(PlayState* play);
 s16 JediMode_MinimapLift(void);
 // True when this is one of the saber's blades. They cut through the brown boulders that otherwise need a bomb.
 s32 JediMode_IsSaber(const ColliderInfo* weapon);
+// Whether a blade counts as a bomb against what it struck; ran into this actor's wall; is what set off this collider.
+s32 JediMode_Cuts(const ColliderInfo* weapon, const ColliderInfo* struck);
+s32 JediMode_Smashed(const Actor* actor);
+s32 JediMode_CutOpen(const Collider* struck);
 // Sparks where a blade landed. False when it was not a blade, and the game shows its usual hit.
 s32 JediMode_HitSparks(const ColliderInfo* weapon, const Vec3f* at, s32 alive);
 // Force Speed: the world takes a step on only some ticks. BeginTick runs once the last tick's hits are settled.
@@ -25,6 +29,8 @@ s32 JediMode_IsSlowing(void);
 // For the pictures between ticks: whether this actor or effect is slowed, and how far through its step it should be shown.
 s32 JediMode_IsSlowed(const void* key);
 f32 JediMode_WorldStep(f32 step);
+// The blades themselves, after everything else in the world.
+void JediMode_DrawBlades(PlayState* play);
 // Swings Link's limbs and blades around between ticks. Arc is false when a matrix cannot be taken apart that way.
 s32 JediMode_ArcKind(const void* key);
 s32 JediMode_Arc(s32 kind, const MtxF* was, const MtxF* now, f32 step, MtxF* out);

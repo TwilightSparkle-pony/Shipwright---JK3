@@ -82,6 +82,7 @@
 #include "textures/place_title_cards/g_pn_55.h"
 #include "textures/place_title_cards/g_pn_56.h"
 #include "textures/place_title_cards/g_pn_57.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #endif
 
 static CollisionPoly* sCurCeilingPoly;
@@ -3860,7 +3861,7 @@ void func_80033480(PlayState* play, Vec3f* posBase, f32 randRangeDiameter, s32 a
 }
 
 Actor* Actor_GetCollidedExplosive(PlayState* play, Collider* collider) {
-    if ((collider->acFlags & AC_HIT) && (collider->ac->category == ACTORCAT_EXPLOSIVE)) {
+    if ((collider->acFlags & AC_HIT) && (collider->ac->category == ACTORCAT_EXPLOSIVE || JediMode_CutOpen(collider))) {
         collider->acFlags &= ~AC_HIT;
         return collider->ac;
     }

@@ -18,6 +18,7 @@
 #include <spdlog/spdlog.h>
 #include <imgui.h>
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -34,6 +35,24 @@ extern "C" {
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 #include "overlays/actors/ovl_En_Nutsball/z_en_nutsball.h"
 #include "overlays/actors/ovl_En_Okuta/z_en_okuta.h"
+#include "overlays/actors/ovl_En_Go2/z_en_go2.h"
+#include "overlays/actors/ovl_En_Mb/z_en_mb.h"
+#include "overlays/actors/ovl_En_Rd/z_en_rd.h"
+#define this thisx
+#include "overlays/actors/ovl_En_St/z_en_st.h"
+#undef this
+#include "overlays/actors/ovl_En_Test/z_en_test.h"
+#include "overlays/actors/ovl_En_Wf/z_en_wf.h"
+#include "overlays/actors/ovl_En_Zf/z_en_zf.h"
+#include "objects/object_mb/object_mb.h"
+#include "objects/object_rd/object_rd.h"
+#include "objects/object_sk2/object_sk2.h"
+#include "objects/object_wf/object_wf.h"
+#include "objects/object_zf/object_zf.h"
+#include "soh/framebuffer_effects.h"
+float OTRGetAspectRatio();
+void SkelAnime_GetFrameData(AnimationHeader* animation, s32 frame, s32 limbCount, Vec3s* frameTable);
+extern Gfx D_80116280[]; // makes Link's own model see-through
 extern PlayState* gPlayState;
 extern EffectSsInfo sEffectSsInfo;
 extern Gfx* gPlayerLeftHandClosedDLs[];
@@ -55,6 +74,7 @@ void Player_Action_808423EC(Player* player, PlayState* play);
 void Player_Action_8084251C(Player* player, PlayState* play);
 void Player_Action_8084279C(Player* player, PlayState* play);
 void Player_Action_8084411C(Player* player, PlayState* play); // in the air
+void Player_Action_80845CA4(Player* player, PlayState* play); // walking in or out through an exit
 void Player_Action_8084D610(Player* player, PlayState* play); // these six are swimming
 void Player_Action_8084D7C4(Player* player, PlayState* play);
 void Player_Action_8084D84C(Player* player, PlayState* play);
@@ -492,6 +512,8 @@ int sIdleTicks = 0;
 
 bool sCamValid = false;
 Vec3f sCamTarget, sCamEye;
+float sWasYaw = 0.0f;    // where he faced when the game last took over
+bool sShowedOff = false; // it was to hold up something he got
 bool sFixed = false; // the scene insists on its own camera
 
 // The thrown blade.
@@ -741,8 +763,17 @@ constexpr u32 kBusy = PLAYER_STATE1_LOADING | PLAYER_STATE1_DEAD | PLAYER_STATE1
                       PLAYER_STATE1_CLIMBING_LADDER | PLAYER_STATE1_ON_HORSE |
                       PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_IN_CUTSCENE;
 
+// Walking in or out of a place. The game moves him, but he looks the same as ever.
+bool Passing(Player* p) {
+    return p->actionFunc == Player_Action_80845CA4 && p->csAction == 0 &&
+           !(p->stateFlags1 & kBusy & ~(PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE));
+}
+
 // The saber stays hidden here and the game moves Link itself.
 bool Busy(Player* p) {
+    if (Passing(p)) {
+        return false;
+    }
     return (p->stateFlags1 & kBusy) || p->csAction != 0 || (p->stateFlags2 & PLAYER_STATE2_CRAWLING);
 }
 
@@ -989,7 +1020,9 @@ void FilterInput() {
         return;
     }
     Input* in = &gPlayState->state.input[0];
-    const bool pause = KeyPressed(8, ImGui::IsKeyDown(ImGuiKey_Tab) || ImGui::IsKeyDown(ImGuiKey_M));
+    const bool pause = KeyPressed(8, ImGui::IsKeyDown(ImGuiKey_Tab));
+    // The game's own key for the minimap is also Use, so it gets another.
+    const bool map = KeyPressed(31, Down(ImGuiKey_M));
     if (gPlayState->pauseCtx.state != 0) {
         if (pause) { // the key that opened the menu closes it too
             in->press.button |= BTN_START;
@@ -1001,6 +1034,10 @@ void FilterInput() {
             in->press.button |= BTN_A;
         }
         return;
+    }
+    if (Down(ImGuiKey_E)) {
+        in->cur.button &= ~BTN_L;
+        in->press.button &= ~BTN_L;
     }
     if (gPlayState->msgCtx.msgMode != MSGMODE_NONE) { // reading, or playing the ocarina, where every button is a note
         const u8 mode = gPlayState->msgCtx.msgMode;
@@ -1038,8 +1075,7 @@ void FilterInput() {
     } keys[] = { { Down(ImGuiKey_E) || Down(ImGuiKey_Enter), BTN_A }, { Down(ImGuiKey_H), BTN_CLEFT },
                  { Down(ImGuiKey_J), BTN_CDOWN },                    { Down(ImGuiKey_L), BTN_CRIGHT },
                  { Down(ImGuiKey_U), BTN_CUP } };
-    // Two of these keys already mean something else to the game.
-    const u16 clash = (Down(ImGuiKey_H) ? BTN_DRIGHT : 0) | (Down(ImGuiKey_E) ? BTN_L : 0);
+    const u16 clash = Down(ImGuiKey_H) ? BTN_DRIGHT : 0; // already means something else to the game
     in->cur.button &= ~clash;
     in->press.button &= ~clash;
     for (int i = 0; i < 5; i++) {
@@ -1052,6 +1088,9 @@ void FilterInput() {
     in->press.button |= KeyPressed(22, target) ? BTN_Z : 0;
     if (pause) {
         in->press.button |= BTN_START;
+    }
+    if (map) {
+        in->press.button |= BTN_L;
     }
 }
 
@@ -1649,7 +1688,7 @@ void AnswerHits(Actor* a) {
 }
 
 // What the Force can take hold of. Anything huge, rooted or fixed to a wall resists, as Academy's biggest enemies do.
-enum Grasp { NOTHING, LIVING, TOY, PICKUP, BOMB, SHOT, BUTTON };
+enum Grasp { NOTHING, LIVING, SPIDER, ROLLER, TOY, PICKUP, BOMB, SHOT, BUTTON };
 Grasp GraspOf(const Actor* a) {
     if (a->update == nullptr || a->init != nullptr) {
         return NOTHING;
@@ -1658,7 +1697,6 @@ Grasp GraspOf(const Actor* a) {
         switch (a->id) {
             case ACTOR_EN_DODONGO:
             case ACTOR_EN_PEEHAT:
-            case ACTOR_EN_ST:
             case ACTOR_EN_DEKUBABA:
             case ACTOR_EN_KAREBABA:
             case ACTOR_EN_DEKUNUTS:
@@ -1685,6 +1723,8 @@ Grasp GraspOf(const Actor* a) {
             case ACTOR_EN_ANUBICE_TAG:
             case ACTOR_EN_YUKABYUN:
                 return NOTHING;
+            case ACTOR_EN_ST: // too big to throw, but it hangs by a thread
+                return a->draw != nullptr && ((const EnSt*)a)->deathTimer == 0 && a->colChkInfo.health != 0 ? SPIDER : NOTHING;
             case ACTOR_EN_OKUTA: // its rocks count as enemies too
                 return a->params == 0x10 ? SHOT : NOTHING;
             default:
@@ -1707,12 +1747,57 @@ Grasp GraspOf(const Actor* a) {
             return a->id == ACTOR_EN_NUTSBALL || a->params == 0x10 ? SHOT : NOTHING;
         case ACTOR_OBJ_SWITCH:
             return BUTTON;
+        case ACTOR_EN_GO2: // the two in Goron City that a bomb would stop, for as long as they roll
+            return (a->params & 0x1F) <= GORON_CITY_LINK && (((const EnGo2*)a)->collider.info.bumperFlags & BUMP_ON) ? ROLLER : NOTHING;
         default:
             return NOTHING;
     }
 }
 
+Actor* sStopRolling = nullptr;
+Actor* sSmashed = nullptr; // something breakable that a blade ran into
+
+// What a bomb blows up, a saber cuts through. The rest is left out: things a bomb only sets off, and whatever takes a hammer.
+bool Breaks(const Actor* a) {
+    switch (a->id) {
+        case ACTOR_BG_BOMBWALL:
+        case ACTOR_BG_BREAKWALL:
+        case ACTOR_BG_HAKA_TUBO:
+        case ACTOR_BG_HAKA_ZOU:
+        case ACTOR_BG_HIDAN_KOWARERUKABE:
+        case ACTOR_BG_JYA_BOMBCHUIWA:
+        case ACTOR_BG_JYA_BOMBIWA:
+        case ACTOR_BG_MIZU_BWALL:
+        case ACTOR_BG_SPOT08_BAKUDANKABE:
+        case ACTOR_BG_SPOT11_BAKUDANKABE:
+        case ACTOR_BG_SPOT16_BOMBSTONE:
+        case ACTOR_BG_SPOT17_BAKUDANKABE:
+        case ACTOR_DEMO_GJ:
+        case ACTOR_DOOR_ANA:
+        case ACTOR_DOOR_KILLER:
+        case ACTOR_EN_GO2:
+        case ACTOR_OBJ_KIBAKO2:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The hit shapes of some of these lie behind or beside the wall that stops the blade.
+void Smash(Actor* a, Player* p) {
+    sSmashed = a;
+    for (Collider* c : sLastAC) {
+        if (c->actor == a) {
+            c->acFlags |= AC_HIT;
+            c->ac = &p->actor;
+        }
+    }
+}
+
 Vec3f Middle(const Actor* a) {
+    if (GraspOf(a) == ROLLER) { // curled up, its head is no guide
+        return { a->world.pos.x, a->world.pos.y + (float)((const EnGo2*)a)->collider.dim.radius * 0.7f, a->world.pos.z };
+    }
     if (a->category == ACTORCAT_ENEMY || a->category == ACTORCAT_BOSS || a->category == ACTORCAT_NPC) {
         return a->focus.pos;
     }
@@ -1745,13 +1830,14 @@ Actor* Ahead(Player* p, float& reach) {
                 continue;
             }
             const Vec3f m = Middle(o), d = { m.x - from.x, m.y - from.y, m.z - from.z };
+            const float round = GraspOf(o) == ROLLER ? (float)((EnGo2*)o)->collider.dim.radius : 0.0f;
             const float along = d.x * dir.x + d.y * dir.y + d.z * dir.z;
             // Something small may rest against, or be part of, the very surface the line ran into.
             if (along < 0.0f || along > reach + (body || best != nullptr ? 0.0f : o->id == ACTOR_OBJ_SWITCH ? 45.0f : 25.0f)) {
                 continue;
             }
             const float x = d.x - dir.x * along, y = d.y - dir.y * along, z = d.z - dir.z * along;
-            if (body ? x * x + z * z < 20.0f * 20.0f && y < 45.0f && y > -20.0f : x * x + y * y + z * z < 22.0f * 22.0f) {
+            if (round > 0.0f ? x * x + y * y + z * z < round * round : body ? x * x + z * z < 20.0f * 20.0f && y < 45.0f && y > -20.0f : x * x + y * y + z * z < 22.0f * 22.0f) {
                 reach = along;
                 best = o;
             }
@@ -1767,8 +1853,10 @@ struct Thrown {
     Grasp kind;
     bool flier;
     int age, down;
-    float radius, lift;
-    s16 pitch;
+    float radius;
+    SkelAnime* skeleton; // its own way of falling over, if it has one
+    AnimationHeader* fall;
+    Vec3s pose[60]; // how it stood before
     u32 culling;
     ColliderCylinder hit;
     bool ready = false;
@@ -1795,12 +1883,59 @@ void PushFx(const Vec3f& at) {
 
 void LetGo(Thrown& t) {
     Actor* a = t.actor;
-    a->shape.rot.x = t.pitch;
-    a->shape.yOffset = t.lift;
     a->flags = (a->flags & ~ACTOR_FLAG_UPDATE_CULLING_DISABLED) | t.culling;
     a->velocity = { 0.0f, 0.0f, 0.0f };
     a->speedXZ = 0.0f;
     t.actor = nullptr;
+}
+
+// The falls the game made for them, played forward to go down and backward to get up again.
+void FindFall(Thrown& t, bool backward) {
+    Actor* a = t.actor;
+    t.skeleton = nullptr;
+    auto use = [&](SkelAnime& skeleton, const char* fall) {
+        if (skeleton.limbCount <= 60 && skeleton.jointTable != nullptr) {
+            t.skeleton = &skeleton;
+            t.fall = (AnimationHeader*)fall;
+            std::copy(skeleton.jointTable, skeleton.jointTable + skeleton.limbCount, t.pose);
+        }
+    };
+    switch (a->id) {
+        case ACTOR_EN_WF:
+            use(((EnWf*)a)->skelAnime, gWolfosRearingUpFallingOverAnim);
+            break;
+        case ACTOR_EN_TEST:
+            use(((EnTest*)a)->skelAnime, backward ? gStalfosFallOverBackwardsAnim : gStalfosFallOverForwardsAnim);
+            break;
+        case ACTOR_EN_MB:
+            use(((EnMb*)a)->skelAnime, a->params == 0 /* carries a club */ ? gEnMbClubFallOnItsBackAnim : gEnMbSpearFallOnItsBackAnim);
+            break;
+        case ACTOR_EN_ZF:
+            use(((EnZf*)a)->skelAnime, gZfKnockedBackAnim);
+            break;
+        case ACTOR_EN_RD:
+            use(((EnRd*)a)->skelAnime, gGibdoRedeadDeathAnim);
+            break;
+        default:
+            break;
+    }
+}
+
+constexpr int kFallTicks = 25, kRiseTicks = 31; // as long as Academy's own fall and getting up
+
+void PoseThrown(Thrown& t) {
+    if (t.skeleton == nullptr) {
+        return;
+    }
+    const int last = Animation_GetLastFrame(t.fall), left = t.down - t.age, limbs = t.skeleton->limbCount;
+    const float down = std::min(1.0f, (float)t.age / (float)std::min(last, kFallTicks));
+    const float up = std::clamp((float)left / (float)kRiseTicks, 0.0f, 1.0f);
+    SkelAnime_GetFrameData(t.fall, (s32)((float)last * std::min(down, up)), limbs, t.skeleton->jointTable);
+    // Eased out of the pose it was in, and back into it at the end.
+    const float stand = std::max(1.0f - (float)t.age / 4.0f, 1.0f - (float)left / 6.0f);
+    if (stand > 0.0f) {
+        SkelAnime_InterpFrameTable(limbs, t.skeleton->jointTable, t.skeleton->jointTable, t.pose, std::min(1.0f, stand));
+    }
 }
 
 // Lets a thrown thing strike whatever it touches, or, with a bomb's force, break apart itself.
@@ -1829,6 +1964,23 @@ bool RunThrown(Thrown& t) {
             LetGo(t);
             return false;
         }
+    }
+    if (t.kind == SPIDER) { // around on its thread until its soft side faces him, then it swings there for a while
+        EnSt* spider = (EnSt*)a;
+        const s16 turn = (s16)(a->yawTowardsPlayer + 0x8000 - a->shape.rot.y);
+        const int step = std::min(std::abs((int)turn), 0x2000);
+        a->shape.rot.y += (s16)(turn < 0 ? -step : step);
+        a->world.rot.y = a->shape.rot.y;
+        PushFx({ a->world.pos.x + Between(-20.0f, 20.0f), a->world.pos.y + Between(-20.0f, 30.0f), a->world.pos.z + Between(-20.0f, 20.0f) });
+        if (++t.age < 5) {
+            return true;
+        }
+        spider->swayTimer = 30;
+        spider->rotAwayTimer = 0;
+        spider->rotTowardsTimer = 1;
+        spider->playSwayFlag = 0;
+        t.actor = nullptr;
+        return false;
     }
     const bool toy = t.kind == TOY, struck = toy && t.ready && (t.hit.base.atFlags & AT_HIT) != 0;
     t.hit.base.atFlags &= ~AT_HIT;
@@ -1895,12 +2047,7 @@ bool RunThrown(Thrown& t) {
             LetGo(t);
             return false;
         }
-        if (!t.flier) {
-            // Always onto its back: most of them lean or reach forward, which would end up inside the floor.
-            const float k = std::clamp(std::min((float)t.age / 6.0f, (float)(t.down - t.age) / 12.0f), 0.0f, 1.0f);
-            a->shape.rot.x = (s16)((float)t.pitch - k * 16384.0f);
-            a->shape.yOffset = t.lift + k * t.radius * 0.8f / std::max(a->scale.y, 0.001f);
-        }
+        PoseThrown(t);
         return true;
     }
     if (t.kind == PICKUP && Math_Vec3f_DistXYZ(&a->world.pos, &GET_PLAYER(gPlayState)->actor.world.pos) < 45.0f) {
@@ -1935,8 +2082,7 @@ void ThrowActor(Actor* a, Grasp kind, const Vec3f& dir, float force) {
         }
         t->actor = a;
         t->kind = kind;
-        t->pitch = a->shape.rot.x;
-        t->lift = a->shape.yOffset;
+        t->skeleton = nullptr;
         t->culling = a->flags & ACTOR_FLAG_UPDATE_CULLING_DISABLED;
         t->flier = kind == LIVING && !(a->bgCheckFlags & 1) && a->gravity == 0.0f;
         t->radius = kind == LIVING ? std::clamp((float)a->colChkInfo.cylRadius, 15.0f, 40.0f) : 10.0f;
@@ -1944,8 +2090,11 @@ void ThrowActor(Actor* a, Grasp kind, const Vec3f& dir, float force) {
     }
     t->vel = vel;
     t->age = 0;
-    // Knocked down and back up again takes as long as Academy's own moves for it.
-    t->down = t->flier ? 20 : 56;
+    if (!t->flier && kind == LIVING && t->skeleton == nullptr) {
+        const float facing = (float)a->shape.rot.y * (3.14159265f / 32768.0f);
+        FindFall(*t, vel.x * sinf(facing) + vel.z * cosf(facing) <= 0.0f);
+    }
+    t->down = t->skeleton != nullptr ? kFallTicks + kRiseTicks : 20; // the rest only stagger
     a->flags |= ACTOR_FLAG_UPDATE_CULLING_DISABLED;
     a->bgCheckFlags &= ~1;
 }
@@ -1953,9 +2102,46 @@ void ThrowActor(Actor* a, Grasp kind, const Vec3f& dir, float force) {
 const Clip* sCast = nullptr; // his arm, while it does the work
 float sCastFrame = 0.0f;
 bool sCastLegs = false;
-int sCastHold = 0, sCastGlow = 0; // ticks before he can swing again, and that his hand still shimmers
+int sCastHold = 0; // ticks before he can swing again
 float sCastWait = 0.0f;           // milliseconds of the world's time before the next push or pull
 Vec3f sLeftHand;
+
+// The ripple of a push or pull, and the fading copies that trail behind him during Force Speed.
+struct Ripple {
+    float age = 500.0f; // milliseconds; it lasts half a second
+    bool pull = false;
+    Vec3f at;
+} sRipple;
+struct Ghost {
+    Vec3s joints[kLimbs];
+    Vec3f pos;
+    Vec3s rot;
+    float left, life;
+    u32 id;
+};
+std::vector<Ghost> sGhosts;
+
+void KeepGhost(Player* p) {
+    const float slow = sSlowing ? sScale : 1.0f;
+    for (Ghost& g : sGhosts) {
+        g.left -= 50.0f * slow;
+    }
+    sGhosts.erase(std::remove_if(sGhosts.begin(), sGhosts.end(), [](const Ghost& g) { return g.left <= 0.0f; }), sGhosts.end());
+    if (!sPoseValid || !sControl || (!sSlowing && sActName != "BOTH_FORCELONGLEAP_START")) {
+        return;
+    }
+    Ghost g;
+    const float k = LINK_IS_ADULT ? 1.0f : 0.64f;
+    g.joints[0] = { (s16)(sPose.root.x * k), (s16)(sPose.root.y * k), (s16)(sPose.root.z * k) };
+    for (int l = 1; l < kLimbs; l++) {
+        g.joints[l] = ToEuler(sPose.rot[l]);
+    }
+    g.pos = { p->actor.world.pos.x, p->actor.world.pos.y + p->actor.shape.yOffset * p->actor.scale.y, p->actor.world.pos.z };
+    g.rot = p->actor.shape.rot;
+    g.left = g.life = 75.0f; // of the slowed world's time
+    g.id = ++sFxId;
+    sGhosts.push_back(g);
+}
 
 void ForceThrow(Player* p, bool pull, bool ground) {
     static const float kReach[] = { 0.0f, 384.0f, 448.0f, 512.0f }, kPushCone[] = { 1.0f, 1.0f, 0.8f, 0.6f },
@@ -1970,8 +2156,8 @@ void ForceThrow(Player* p, bool pull, bool ground) {
     sCastFrame = 0.0f;
     sCastLegs = ground && !sCrouch && sAct == NO_ACT && sVelX * sVelX + sVelZ * sVelZ < 1.0f;
     sCastHold = pull ? 4 : 13;
-    sCastGlow = (sCast != nullptr ? sCast->frames : 12) + 10;
-    sCastWait = (float)(sCastGlow - 10) * 50.0f * (sSlowing ? sScale : 1.0f) + 500.0f;
+    sRipple = { 0.0f, pull, sLeftHand };
+    sCastWait = (float)(sCast != nullptr ? sCast->frames : 12) * 50.0f * (sSlowing ? sScale : 1.0f) + 500.0f;
     sIdleTicks = 0;
     sIdleClip = nullptr;
     PlaySound(pull ? "force/pull" : "force/push");
@@ -1988,7 +2174,7 @@ void ForceThrow(Player* p, bool pull, bool ground) {
     for (int cat = 0; cat < ACTORCAT_MAX; cat++) {
         for (Actor* a = gPlayState->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
             const Grasp kind = GraspOf(a);
-            if (kind == NOTHING || a == p->heldActor || a->parent == &p->actor || (pull && (kind == SHOT || kind == BUTTON))) {
+            if (kind == NOTHING || a == p->heldActor || a->parent == &p->actor || (pull && (kind == SHOT || kind == BUTTON || kind == SPIDER || kind == ROLLER))) {
                 continue;
             }
             const Vec3f m = Middle(a), d = { m.x - eye.x, m.y - eye.y, m.z - eye.z };
@@ -2023,6 +2209,20 @@ void ForceThrow(Player* p, bool pull, bool ground) {
                     ((DynaPolyActor*)a)->interactFlags |= DYNA_INTERACT_PLAYER_ON_TOP; // most only heed his own weight
                 } else if (type >= 2) {
                     sSwitch = a;
+                }
+                continue;
+            }
+            if (kind == ROLLER) {
+                sStopRolling = a;
+                continue;
+            }
+            if (kind == SPIDER) {
+                if (FindThrown(a) == nullptr) {
+                    if (Thrown* t = FindThrown(nullptr); t != nullptr) {
+                        t->actor = a;
+                        t->kind = kind;
+                        t->age = 0;
+                    }
                 }
                 continue;
             }
@@ -2083,6 +2283,7 @@ void TapSwitch() {
 }
 
 void ForgetThrown() {
+    sStopRolling = sSmashed = nullptr;
     for (Thrown& t : sThrown) {
         t.actor = nullptr;
     }
@@ -2094,7 +2295,9 @@ void ForgetThrown() {
     sSpeed = sSlowing = false;
     sWorldRuns = true;
     sCast = nullptr;
-    sCastHold = sCastGlow = 0;
+    sCastHold = 0;
+    sRipple.age = 500.0f;
+    sGhosts.clear();
     sCastWait = 0.0f;
 }
 
@@ -2453,6 +2656,7 @@ void Leave(Player* p) {
     sSlowFall = sSwim = sLeaving = sRunning = false;
     sThrow = HELD;
     sCast = nullptr;
+    sWasYaw = sYaw;
     sControl = sCamValid = false;
     sIdleClip = nullptr;
     sIdleTicks = 0;
@@ -2479,6 +2683,10 @@ void ActionHook(Player* p, Input* input, bool* should) {
     const bool ground = (p->actor.bgCheckFlags & 1) != 0, fresh = !sControl;
     if (!sControl) {
         sControl = true;
+        if (sShowedOff) { // he turned to the camera to hold something up; now he turns back
+            p->actor.shape.rot.y = p->yaw = ToBinang(sWasYaw);
+            sShowedOff = false;
+        }
         sYaw = (float)p->actor.shape.rot.y * (360.0f / 65536.0f);
         sPitch = 0.0f;
         const float yaw = (float)p->yaw * (3.14159265f / 32768.0f), v = p->linearVelocity * 30.0f / BodyScale();
@@ -2512,12 +2720,21 @@ void ActionHook(Player* p, Input* input, bool* should) {
         }
         // Doors, chests, lifting, mounting and talking are still the game's. Only those are asked, because its A button
         // would otherwise also roll, side-hop or jump-slash.
+        // They go by the way he last moved, which here need not be the way he faces, and would turn him around.
+        const s16 way = p->yaw;
+        const float speed = p->linearVelocity;
+        p->yaw = p->actor.shape.rot.y;
+        if (sMoveF <= 0) {
+            p->linearVelocity = 0.0f;
+        }
         if (Player_ActionHandler_1(p, gPlayState) || Player_ActionHandler_2(p, gPlayState) ||
             Player_ActionHandler_3(p, gPlayState) || Player_ActionHandler_Talk(p, gPlayState)) {
             Leave(p);
             *should = false;
             return;
         }
+        p->yaw = way;
+        p->linearVelocity = speed;
     }
     // Holding Use takes hold of blocks and enters crawlspaces. Walking into a ladder or vines climbs it, if that is on; the
     // game only starts a climb when he is moving.
@@ -2532,6 +2749,23 @@ void ActionHook(Player* p, Input* input, bool* should) {
     }
     Move(p);
     *should = false;
+}
+
+// The moves between swings that take him all the way around.
+bool Spins(const Clip* clip) {
+    static std::unordered_map<const Clip*, bool> known;
+    auto [it, fresh] = known.try_emplace(clip, false);
+    if (fresh) {
+        float total = 0.0f, last = 0.0f;
+        for (int f = 0; f < clip->frames; f++) {
+            const Quat q = Sample(*clip, (float)f).rot[2]; // his hips, whose third axis points to his side
+            const float yaw = atan2f(2.0f * (q.x * q.z + q.w * q.y), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+            total += f == 0 ? 0.0f : remainderf(yaw - last, 2.0f * 3.14159265f);
+            last = yaw;
+            it->second |= fabsf(total) > 4.4f;
+        }
+    }
+    return it->second;
 }
 
 void PickLegs(Player* p) {
@@ -2559,8 +2793,8 @@ void PickLegs(Player* p) {
         Finish(sLegs, true);
         return;
     }
-    // Swinging from a standstill uses the whole body.
-    if (sControl && sPhase != READY && sSwing != nullptr && going < 10.0f && !sAir && !sCrouch) {
+    // Swinging from a standstill uses the whole body, and so does turning right around with the blade, wherever he is.
+    if (sControl && sPhase != READY && sSwing != nullptr && ((going < 10.0f && !sAir && !sCrouch) || Spins(sSwing))) {
         Play(sLegs, sSwing, sSwingFrame, sPhase == PARRY ? 1 : kQuickFade);
         Finish(sLegs, false);
         return;
@@ -2734,9 +2968,11 @@ void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
     UpdateFx();
     UpdateSpeed();
     TapSwitch();
-    if (sCastGlow > 0) {
-        sCastGlow--;
-        PushFx(sLeftHand);
+    if (sRipple.age < 500.0f) {
+        if (sRipple.age < 200.0f) { // stays with his hand at first
+            sRipple.at = sLeftHand;
+        }
+        sRipple.age += 50.0f * (sSlowing ? sScale : 1.0f);
     }
     Math_StepToF(&sBodyRoom, sAir && !Swinging() ? 1.0f : 0.0f, 0.34f);
     Math_StepToF(&sHeadRoom, Swinging() ? 0.0f : LINK_IS_ADULT ? 3.5f : 2.0f, 1.0f);
@@ -2843,6 +3079,9 @@ void Update() {
     if (sActive) {
         PutAwayOldGear(p);
     }
+    if (!sControl && (p->stateFlags1 & PLAYER_STATE1_GETTING_ITEM)) {
+        sShowedOff = true;
+    }
     const bool scene = gPlayState->csCtx.state != CS_STATE_IDLE;
     const bool hidden = !sActive || sItem || Busy(p) || scene;
     if (scene) {
@@ -2866,8 +3105,9 @@ void Update() {
     sPose = sLegs.out;
     std::copy(sTorso.out.rot + kUpper, sTorso.out.rot + kLimbs, sPose.rot + kUpper);
     std::copy(sTorso.out.blade, sTorso.out.blade + 2, sPose.blade);
-    if (sControl && (sAct == FLIP || sAct == WALL_RUN)) {
-        // His spine hangs off his hips, so a swing in the middle of a flip turns over with him.
+    if (sControl) {
+        // His spine hangs off whatever his hips are doing, so a swing on the run leans and sways with the run, and one in the
+        // middle of a flip turns over with him.
         const Quat& was = sTorso.out.rot[2];
         const Quat over = Mul(sLegs.out.rot[2], { was.w, -was.x, -was.y, -was.z });
         sPose.rot[kUpper] = Mul(over, sPose.rot[kUpper]);
@@ -2879,13 +3119,15 @@ void Update() {
             sPose.rot[l] = Mul(Mul(now.rot[l], { r.w, -r.x, -r.y, -r.z }), sPose.rot[l]);
         }
     }
-    if (sControl && !sFixed && !sAir && !sSwim && sAct == NO_ACT && sMoveR != 0) {
+    if (sControl && !sFixed && !sAir && !sSwim && sAct == NO_ACT && sMoveR != 0 &&
+        !(sPhase != READY && sSwing != nullptr && Spins(sSwing))) {
         // Strafing turns the hips toward the way he is going while his chest stays facing forward.
         const float turn = (sMoveF == 0 ? 45.0f : 22.0f) * (sMoveR < 0 ? 1.0f : -1.0f) * (sMoveF < 0 ? -1.0f : 1.0f);
         const float half = turn * (3.14159265f / 360.0f);
         sPose.rot[2] = Mul({ cosf(half), 0.0f, sinf(half), 0.0f }, sPose.rot[2]);
     }
     sPoseValid = true;
+    KeepGhost(p);
 }
 
 bool CameraLine(Vec3f from, Vec3f to, Vec3f* out) {
@@ -3152,6 +3394,11 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
                 c.normal.x * n.x + c.normal.y * n.y + c.normal.z * n.z > 0.9f) {
                 AddMark(c.at, hit, n, BodyUnit());
             }
+            if (sThrow != HELD || sPhase == SWING || sAct == ATTACK) {
+                if (DynaPolyActor* solid = DynaPoly_GetActor(&play->colCtx, bgId); solid != nullptr && Breaks(&solid->actor)) {
+                    Smash(&solid->actor, p);
+                }
+            }
             c.touching = true;
             c.at = hit;
             c.normal = n;
@@ -3360,6 +3607,135 @@ static void DrawFx(PlayState* play) {
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+static s32 GhostLimb(PlayState* play, s32 limb, Gfx** dList, Vec3f* pos, Vec3s* rot, void* arg, Gfx** gfx) {
+    if (limb == PLAYER_LIMB_L_HAND) {
+        *dList = gPlayerLeftHandClosedDLs[gSaveContext.linkAge];
+    } else if (limb == PLAYER_LIMB_R_HAND) {
+        *dList = sPlayerRightHandClosedDLs[gSaveContext.linkAge];
+    } else if (limb == PLAYER_LIMB_SHEATH) {
+        *dList = nullptr;
+    }
+    return false;
+}
+
+static void DrawGhosts(PlayState* play) {
+    if (sGhosts.empty()) {
+        return;
+    }
+    Player* p = GET_PLAYER(play);
+    static const Color_RGB8 kTunic[] = { { 30, 105, 27 }, { 100, 20, 0 }, { 0, 60, 100 } };
+    const Color_RGB8 c = kTunic[std::clamp<int>(p->currentTunic, 0, 2)];
+    OPEN_DISPS(play->state.gfxCtx);
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    gSPSegment(POLY_XLU_DISP++, 0x0C, (uintptr_t)D_80116280);
+    for (size_t i = 0; i + 1 < sGhosts.size(); i++) { // the newest is where he stands
+        Ghost& g = sGhosts[i];
+        // Academy leaves one with every picture it draws, each a fifth solid; that is about three to a tick.
+        const float one = 0.196f * g.left / g.life, solid = 1.0f - (1.0f - one) * (1.0f - one) * (1.0f - one);
+        FrameInterpolation_RecordOpenChild(&sGhosts, (int)g.id);
+        gDPPipeSync(POLY_XLU_DISP++);
+        gDPSetEnvColor(POLY_XLU_DISP++, c.r, c.g, c.b, (u8)(255.0f * solid));
+        Matrix_Push();
+        Matrix_SetTranslateRotateYXZ(g.pos.x, g.pos.y, g.pos.z, &g.rot);
+        Matrix_Scale(p->actor.scale.x, p->actor.scale.y, p->actor.scale.z, MTXMODE_APPLY);
+        POLY_XLU_DISP = SkelAnime_DrawFlex(play, p->skelAnime.skeleton, g.joints, p->skelAnime.dListCount, GhostLimb, nullptr,
+                                           nullptr, POLY_XLU_DISP);
+        Matrix_Pop();
+        FrameInterpolation_RecordCloseChild();
+    }
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+// A bubble of bent light: the piece of the picture behind it, squeezed into Academy's own half sphere and slowly turning.
+static void DrawRipple(PlayState* play) {
+    auto it = sHilts.find("ripple");
+    if (sRipple.age >= 500.0f || it == sHilts.end() || gReusableFrameBuffer < 0) {
+        return;
+    }
+    const View& v = play->view;
+    const float k = BodyUnit(), left = 500.0f - sRipple.age;
+    Vec3f middle;
+    f32 w;
+    SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &sRipple.at, &middle, &w);
+    const Vec3f away = { sRipple.at.x - v.eye.x, sRipple.at.y - v.eye.y, sRipple.at.z - v.eye.z };
+    const float dist = sqrtf(away.x * away.x + away.y * away.y + away.z * away.z) / kUnit;
+    if (w <= 1.0f || dist < 1.0f) {
+        return;
+    }
+    const float size = std::clamp((sRipple.pull ? sRipple.age : left) * 0.003f, 0.2f, 1.0f) * k;
+    const float solid = std::clamp(left * 0.488f, 10.0f, 244.0f) / 255.0f;
+    // Out of a screen 480 high, and wide to match.
+    const float take = (dist < 128.0f ? 256.0f : dist < 256.0f ? 128.0f : dist < 512.0f ? 64.0f : 32.0f) / 480.0f;
+    const float wide = take / std::max(1.0f, OTRGetAspectRatio());
+    const float cx = std::clamp(0.5f + 0.5f * middle.x / w * (4.0f / 3.0f) / std::max(1.0f, OTRGetAspectRatio()), wide * 0.5f, 1.0f - wide * 0.5f);
+    const float cy = std::clamp(0.5f - 0.5f * middle.y / w, take * 0.5f, 1.0f - take * 0.5f);
+    const float turn = sRipple.age * 0.001f * 15.0f * (3.14159265f / 180.0f), c = cosf(turn), n = sinf(turn);
+
+    OPEN_DISPS(play->state.gfxCtx);
+    Gfx* g = POLY_XLU_DISP;
+    FB_CopyToFramebuffer(&g, 0, gReusableFrameBuffer, false, nullptr);
+    POLY_XLU_DISP = g;
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    g = POLY_XLU_DISP;
+    gDPPipeSync(g++);
+    gSPClearGeometryMode(g++, G_LIGHTING | G_FOG | G_CULL_BOTH | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR);
+    gDPSetRenderMode(g++, G_RM_PASS, G_RM_ZB_CLD_SURF2);
+    // Bright while it is strong, a darker lens as it dies away.
+    const u8 dim = (u8)(255.0f * std::min(1.0f, 0.45f + solid)), add = (u8)(255.0f * std::max(0.0f, solid - 0.6f) * 0.3f);
+    gDPSetCombineLERP(g++, TEXEL0, 0, PRIMITIVE, ENVIRONMENT, 0, 0, 0, PRIMITIVE, 0, 0, 0, COMBINED, 0, 0, 0, COMBINED);
+    gDPSetPrimColor(g++, 0, 0, dim, dim, dim, 255);
+    gDPSetEnvColor(g++, add, add, add, 255);
+    gSPTexture(g++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
+    gDPSetTextureFilter(g++, G_TF_POINT); // the softer ones need a picture's size, which this one does not have
+    // An empty rectangle tells the renderer how the picture is measured: 512 each way.
+    gDPSetTextureImageFB(g++, 0, 0, 0, gReusableFrameBuffer);
+    gDPImageRectangle(g++, 0, 0, 0, 0, 0, 0, 0, 0, G_TX_RENDERTILE, 512, 512);
+    gDPSetTextureImageFB(g++, 0, 0, 0, gReusableFrameBuffer);
+
+    const Axes a = Around(away);
+    MtxF m = {};
+    const float s = size * 0.02f; // the model is kept at fifty to a unit
+    m.xx = a.f.x * s, m.yx = a.f.y * s, m.zx = a.f.z * s;
+    m.xy = a.r.x * s, m.yy = a.r.y * s, m.zy = a.r.z * s;
+    m.xz = a.u.x * s, m.yz = a.u.y * s, m.zz = a.u.z * s;
+    m.xw = sRipple.at.x, m.yw = sRipple.at.y, m.zw = sRipple.at.z, m.ww = 1.0f;
+    FrameInterpolation_RecordOpenChild(&sRipple, 0);
+    Matrix_Push();
+    Matrix_Put(&m);
+    gSPMatrix(g++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+    Matrix_Pop();
+    FrameInterpolation_RecordCloseChild();
+    const std::vector<Vtx>& from = it->second.vtx;
+    Vtx* vtx = (Vtx*)Graph_Alloc(play->state.gfxCtx, from.size() * sizeof(Vtx));
+    const float time = sRipple.age * 0.001f;
+    // Which way the model's sides lie on the screen.
+    const float rx = a.r.x * v.up.x + a.r.y * v.up.y + a.r.z * v.up.z, ux = a.u.x * v.up.x + a.u.y * v.up.y + a.u.z * v.up.z;
+    const Vec3f across = Cross(a.f, v.up);
+    const float rs = a.r.x * across.x + a.r.y * across.y + a.r.z * across.z, us = a.u.x * across.x + a.u.y * across.y + a.u.z * across.z;
+    for (size_t i = 0; i < from.size(); i++) {
+        vtx[i] = from[i];
+        const float y = (float)from[i].v.ob[1] / (35.2f * 50.0f), z = (float)from[i].v.ob[2] / (35.2f * 50.0f);
+        float x0 = (y * rs + z * us) * 0.5f, y0 = (y * rx + z * ux) * 0.5f;
+        x0 += 0.03f * sinf(((float)(from[i].v.ob[0] + from[i].v.ob[2]) / 50.0f / 1024.0f + time * 2.0f) * 6.2832f);
+        y0 += 0.03f * sinf(((float)from[i].v.ob[1] / 50.0f / 1024.0f + time * 2.0f) * 6.2832f);
+        const float su = std::clamp(cx + (x0 * c - y0 * n) * wide, 0.0f, 1.0f), sv = std::clamp(cy - (x0 * n + y0 * c) * take, 0.0f, 1.0f);
+        vtx[i].v.tc[0] = (s16)(su * 512.0f * 32.0f);
+        vtx[i].v.tc[1] = (s16)(sv * 512.0f * 32.0f);
+        vtx[i].v.cn[0] = vtx[i].v.cn[1] = vtx[i].v.cn[2] = vtx[i].v.cn[3] = 255;
+    }
+    for (size_t i = 0; i < from.size(); i += 30) {
+        const int count = (int)std::min<size_t>(30, from.size() - i);
+        gSPVertex(g++, (uintptr_t)&vtx[i], count, 0);
+        for (int t = 0; t < count; t += 3) {
+            gSP1Triangle(g++, t, t + 1, t + 2, 0);
+        }
+    }
+    gDPPipeSync(g++);
+    POLY_XLU_DISP = g;
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
 // True when this is a blade rather than a boot, a bomb or an arrow.
 extern "C" s32 JediMode_IsSaber(const ColliderInfo* weapon) {
     if (!sControl || gPlayState == nullptr || sAct == KICK) {
@@ -3367,6 +3743,35 @@ extern "C" s32 JediMode_IsSaber(const ColliderInfo* weapon) {
     }
     const Player* p = GET_PLAYER(gPlayState);
     return weapon == &p->meleeWeaponQuads[0].info || weapon == &p->meleeWeaponQuads[1].info;
+}
+
+extern "C" s32 JediMode_Cuts(const ColliderInfo* weapon, const ColliderInfo* struck) {
+    if (!(struck->bumper.dmgFlags & 8) || !JediMode_IsSaber(weapon)) {
+        return false;
+    }
+    const CollisionCheckContext& c = gPlayState->colChkCtx;
+    for (int i = 0; i < c.colACCount; i++) {
+        const Collider* o = c.colAC[i];
+        if (o == nullptr || o->actor == nullptr || !Breaks(o->actor)) {
+            continue;
+        }
+        if (o->shape == COLSHAPE_CYLINDER ? struck == &((const ColliderCylinder*)o)->info
+            : o->shape == COLSHAPE_QUAD   ? struck == &((const ColliderQuad*)o)->info
+            : o->shape == COLSHAPE_TRIS
+                ? struck >= &((const ColliderTris*)o)->elements[0].info && struck < &((const ColliderTris*)o)->elements[((const ColliderTris*)o)->count].info
+                : struck >= &((const ColliderJntSph*)o)->elements[0].info && struck < &((const ColliderJntSph*)o)->elements[((const ColliderJntSph*)o)->count].info) {
+            return true;
+        }
+    }
+    return false;
+}
+
+extern "C" s32 JediMode_Smashed(const Actor* actor) {
+    return sControl && sSmashed == actor;
+}
+
+extern "C" s32 JediMode_CutOpen(const Collider* struck) {
+    return sControl && gPlayState != nullptr && struck->ac == &GET_PLAYER(gPlayState)->actor && struck->actor != nullptr && Breaks(struck->actor);
 }
 
 // Where a blow landed, from the game's own hit handling. True when a blade did it, so the usual flash and clang are left out.
@@ -3425,6 +3830,23 @@ static void DrawTrail(PlayState* play, Gfx*& g, int hand, int slot) {
 }
 
 // Outside the namespace because OPEN_DISPS declares game functions where it is used.
+constexpr int kLateSize = 512;
+static std::vector<Gfx*> sLate;
+
+extern "C" void JediMode_DrawBlades(PlayState* play) {
+    if (sLate.empty()) {
+        return;
+    }
+    OPEN_DISPS(play->state.gfxCtx);
+    for (Gfx* late : sLate) {
+        Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+        gSPDisplayList(POLY_XLU_DISP++, late);
+    }
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    CLOSE_DISPS(play->state.gfxCtx);
+    sLate.clear();
+}
+
 static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, int hand) {
     const Hilt& h = sHilts[hiltName];
     OPEN_DISPS(play->state.gfxCtx);
@@ -3437,8 +3859,13 @@ static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, 
     gDPSetCombineMode(g++, G_CC_MODULATEIDECALA, G_CC_PASS2);
     gDPSetRenderMode(g++, G_RM_FOG_SHADE_A, G_RM_AA_ZB_OPA_SURF2);
     gSPDisplayList(g++, (Gfx*)h.dl.data());
-
     gDPPipeSync(g++);
+    POLY_XLU_DISP = g;
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+
+    // The blades wait until everything else see-through is drawn, or distant trees would paint over them.
+    Gfx* const late = g = (Gfx*)Graph_Alloc(play->state.gfxCtx, kLateSize * sizeof(Gfx));
+    gSPMatrix(g++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
     gSPClearGeometryMode(g++, G_LIGHTING | G_FOG | G_CULL_BOTH);
     gDPSetCombineMode(g++, G_CC_DECALRGBA, G_CC_PASS2);
     gDPSetRenderMode(g++, G_RM_PASS, G_RM_ZB_CLD_SURF2);
@@ -3457,8 +3884,9 @@ static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, 
     Matrix_Get(&sPast[hand].at);
     sPast[hand].frame = frame;
     gDPPipeSync(g++);
-    POLY_XLU_DISP = g;
-    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    gSPEndDisplayList(g++);
+    assert(g - late <= kLateSize);
+    sLate.push_back(late);
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
@@ -3679,13 +4107,19 @@ static void BeforeActor(void* ref, bool* should) {
         }
         Thrown* thrown = FindThrown(actor);
         if ((slow && !sWorldRuns) || (thrown != nullptr && RunThrown(*thrown))) {
-            if (thrown == nullptr || thrown->kind == LIVING) { // a flying pot would only hit itself
-                HoldActor(actor, thrown != nullptr);
+            if (thrown == nullptr || thrown->kind == LIVING || thrown->kind == SPIDER) { // a flying pot would only hit itself
+                HoldActor(actor, thrown != nullptr && thrown->kind == LIVING);
             }
             *should = false;
             return;
         }
         AnswerHits(actor);
+        if (sStopRolling == actor && GraspOf(actor) == ROLLER) { // a push stops it just as a bomb does
+            ((EnGo2*)actor)->collider.base.acFlags |= AC_HIT;
+        }
+        if (sStopRolling == actor) {
+            sStopRolling = nullptr;
+        }
     }
     if (!sControl) {
         return;
@@ -3708,6 +4142,9 @@ static void AfterActor(void* ref) {
     if (sRealShield >= 0 && gPlayState != nullptr) {
         GET_PLAYER(gPlayState)->currentShield = sRealShield;
         sRealShield = -1;
+    }
+    if (ref == sSmashed) {
+        sSmashed = nullptr;
     }
 }
 
@@ -3892,9 +4329,9 @@ static bool FindCrosshair(PlayState* play, Vec3f* at, Color_RGBA8* color) {
     const Vec3f from = Eyes(p), dir = Looking();
     if (const Actor* a = Ahead(p, reach); a != nullptr) {
         const Grasp kind = GraspOf(a);
-        if (a->category == ACTORCAT_NPC) {
+        if (a->category == ACTORCAT_NPC && kind == NOTHING && a->id != ACTOR_EN_SW) { // the gold spiders are filed as people
             *color = { 0, 255, 0, color->a };
-        } else if (a->category == ACTORCAT_ENEMY || a->category == ACTORCAT_BOSS) {
+        } else if (a->category == ACTORCAT_ENEMY || a->category == ACTORCAT_BOSS || a->id == ACTOR_EN_SW) {
             *color = { 255, 26, 26, color->a };
         } else if (kind != NOTHING && reach < 512.0f * kUnit) { // the Force would take hold of it
             *color = { 51, 128, 255, color->a };
@@ -4049,7 +4486,7 @@ static void Register() {
     COND_HOOK(ShouldActorUpdate, sLoaded, BeforeActor);
     COND_HOOK(OnActorUpdate, sLoaded, AfterActor);
     COND_HOOK(OnSceneInit, sLoaded, [](int16_t) {
-        sControl = sCamValid = sFixed = false;
+        sControl = sCamValid = sFixed = sShowedOff = false;
         sFx.clear();
         sMarks.clear();
         ForgetThrown();
@@ -4075,7 +4512,13 @@ static void Register() {
         }
     });
     COND_HOOK(OnPlayDrawBegin, sLoaded, DrawBegin);
-    COND_HOOK(OnPlayDrawEnd, sLoaded, DrawEnd);
+    COND_HOOK(OnPlayDrawEnd, sLoaded, [] {
+        DrawEnd();
+        if (sActive && gPlayState != nullptr) {
+            DrawGhosts(gPlayState);
+            DrawRipple(gPlayState);
+        }
+    });
 }
 
 static RegisterShipInitFunc sInit(Register);

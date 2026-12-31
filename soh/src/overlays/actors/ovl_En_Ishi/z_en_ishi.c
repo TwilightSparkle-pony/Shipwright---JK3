@@ -12,6 +12,7 @@
 #include "soh/Enhancements/savestate_serialize.h"
 
 #include "vt.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 
 #define FLAGS ACTOR_FLAG_THROW_ONLY
 
@@ -372,7 +373,8 @@ void EnIshi_Wait(EnIshi* this, PlayState* play) {
             EnIshi_SpawnBugs(this, play);
         }
     } else if ((this->collider.base.acFlags & AC_HIT) && (type == ROCK_SMALL) &&
-               this->collider.info.acHitInfo->toucher.dmgFlags & 0x40000048) {
+               ((this->collider.info.acHitInfo->toucher.dmgFlags & 0x40000048) ||
+                JediMode_IsSaber(this->collider.info.acHitInfo))) {
         EnIshi_DropCollectible(this, play);
         SoundSource_PlaySfxAtFixedWorldPos(play, &this->actor.world.pos, sBreakSoundDurations[type],
                                            sBreakSounds[type]);

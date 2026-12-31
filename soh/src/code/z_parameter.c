@@ -6056,7 +6056,7 @@ void Interface_Draw(PlayState* play) {
                     }
 
                     if ((gSaveContext.timerState >= TIMER_STATE_ENV_HAZARD_MOVE) && (msgCtx->msgLength == 0)) {
-                        sTimerNextSecondTimer--;
+                        sTimerNextSecondTimer -= JediMode_WorldRuns();
                         if (sTimerNextSecondTimer == 0) {
                             if (gSaveContext.timerSeconds != 0) {
                                 gSaveContext.timerSeconds--;
@@ -6124,7 +6124,7 @@ void Interface_Draw(PlayState* play) {
                     }
 
                     if (gSaveContext.timerState >= TIMER_STATE_ENV_HAZARD_MOVE) {
-                        sTimerNextSecondTimer--;
+                        sTimerNextSecondTimer -= JediMode_WorldRuns();
                         if (sTimerNextSecondTimer == 0) {
                             gSaveContext.timerSeconds++;
                             sTimerNextSecondTimer = 20;
@@ -6229,7 +6229,7 @@ void Interface_Draw(PlayState* play) {
                             }
 
                             if (gSaveContext.subTimerState >= SUBTIMER_STATE_DOWN_MOVE) {
-                                sSubTimerNextSecondTimer--;
+                                sSubTimerNextSecondTimer -= JediMode_WorldRuns();
                                 if (sSubTimerNextSecondTimer == 0) {
                                     sSubTimerNextSecondTimer = 20;
                                     if (gSaveContext.subTimerState == SUBTIMER_STATE_DOWN_TICK) {
