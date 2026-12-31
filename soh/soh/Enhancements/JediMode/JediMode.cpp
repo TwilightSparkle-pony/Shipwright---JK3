@@ -325,9 +325,9 @@ void CutFx(const Vec3f& at, const Vec3f& normal) {
 void FleshFx(const Vec3f& at) {
     for (int i = 0; i < 8; i++) {
         const Axes a = Around(Anywhere());
-        const bool small = i < 3;
-        Emit(PUFF, "fx_ember", at, a(Between(90.0f, small ? 120.0f : 150.0f), Between(-80.0f, 80.0f), Between(-80.0f, 80.0f)),
-             -Between(200.0f, 400.0f), 0.0f, { small ? 0.5f : 1.0f, small ? 0.6f : 1.2f }, { 1, 1 }, { 0, 0 }, { 0, 0 }, { 1, 1 },
+        const bool tiny = i < 3;
+        Emit(PUFF, "fx_ember", at, a(Between(90.0f, tiny ? 120.0f : 150.0f), Between(-80.0f, 80.0f), Between(-80.0f, 80.0f)),
+             -Between(200.0f, 400.0f), 0.0f, { tiny ? 0.5f : 1.0f, tiny ? 0.6f : 1.2f }, { 1, 1 }, { 0, 0 }, { 0, 0 }, { 1, 1 },
              0.0f, { 300, 800 });
     }
     for (int i = 0; i < 2; i++) {
@@ -913,7 +913,7 @@ void UpdateThrow(Player* p, bool held) {
     }
 }
 
-// Speed builds and bleeds off the way it does in Jedi Academy, in small steps because the game only ticks 20 times a second.
+// Speed builds and bleeds off the way it does in Jedi Academy, in tiny steps because the game only ticks 20 times a second.
 void Accelerate(float wishX, float wishZ, float wishSpeed, bool ground) {
     constexpr int steps = 4;
     constexpr float dt = kTick / steps;
