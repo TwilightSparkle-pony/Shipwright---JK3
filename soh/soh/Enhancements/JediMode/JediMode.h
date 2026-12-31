@@ -18,6 +18,8 @@ s16 JediMode_MinimapLift(void);
 s32 JediMode_IsSaber(const ColliderInfo* weapon);
 // Whether a blade counts as a bomb against what it struck; ran into this actor's wall; is what set off this collider.
 s32 JediMode_Cuts(const ColliderInfo* weapon, const ColliderInfo* struck);
+// What is left of a hurt while Force Protect is up.
+s32 JediMode_Hurt(s32 damage);
 s32 JediMode_Smashed(const Actor* actor);
 s32 JediMode_CutOpen(const Collider* struck);
 // Sparks where a blade landed. False when it was not a blade, and the game shows its usual hit.

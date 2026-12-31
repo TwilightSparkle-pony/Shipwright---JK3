@@ -1855,6 +1855,30 @@ void SohMenu::AddMenuEnhancements() {
         .CVar(CVAR_ENHANCEMENT("JediMode.PullLevel"))
         .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
             "How far, wide and hard Force Pull reaches. 1 and 2 only move what Link is aiming at, 0 takes the power away."));
+    AddWidget(path, "Force Sense Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.SenseLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "How long and far Link senses through walls. 1 shows living and hidden things, 2 adds items, 3 adds enemies' health. 0 takes the power away."));
+    AddWidget(path, "Force Lightning Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.LightningLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "1 is a single burst, 2 keeps going while the key is held, 3 hits everything in front of Link. 0 takes the power away."));
+    AddWidget(path, "Force Heal Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.HealLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "1 makes Link kneel to heal, 2 lets him walk, 3 is quick and nothing interrupts it. 0 takes the power away."));
+    AddWidget(path, "Force Protect Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.ProtectLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "Takes a quarter, half or three quarters off anything that hurts Link, and lasts longer each level. 0 takes the power away."));
+    AddWidget(path, "Saber Offense Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.OffenseLevel"))
+        .Options(IntSliderOptions().Min(1).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "The single saber's fighting styles. 1 is Medium only, 2 adds Fast, 3 adds Strong."));
+    AddWidget(path, "Saber Defense Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.DefenseLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "How often Link's saber turns shots aside, how well they are aimed back, and how soon he can block again. 0 is no blocking at all."));
     AddWidget(path, "Climb Ladders And Vines", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("JediMode.Climb"))
         .Options(CheckboxOptions().DefaultValue(false).Tooltip(
