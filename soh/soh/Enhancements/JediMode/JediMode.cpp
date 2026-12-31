@@ -78,6 +78,7 @@ constexpr int kFrameValues = 75; // the above as Vec3s, child root position, rig
 constexpr int kUpper = 10;       // limbs from here up are the upper body
 constexpr float kChildScale = 0.6923f;
 constexpr int kFadeTicks = 4;
+constexpr int kQuickFade = 2; // Academy gives swings and jumps a tenth of a second
 
 struct Event { // a sound a move makes when it reaches a frame
     std::string sound;
@@ -437,7 +438,7 @@ bool SpendForce(float cost, float need) {
 struct Track {
     const Clip* clip = nullptr;
     float frame = 0.0f;
-    int fade = 0;
+    int fade = 0, fadeLength = 1;
     Pose from, out;
     bool valid = false;
 };
@@ -467,7 +468,7 @@ bool sWalk = false, sCrouch = false, sAir = false, sJumpHeld = false;
 float sJumpStartY = 0.0f;
 int sLand = 0;
 const char* sAirClip = "BOTH_JUMP1";
-const char* sAirHold = "BOTH_INAIR1"; // what he settles into until he lands
+int sAirWay = 0; // which way he is carried: forward, back, left, right
 const char* sLandClip = "BOTH_LAND1";
 int sAirTicks = 0;
 float sFallSpeed = 0.0f;
@@ -502,6 +503,8 @@ int sThrowTicks = 0;
 
 Vec3f sHeadCenter;
 bool sHeadKnown = false;
+Vec3f sBody[4]; // chest, belly and knees
+float sBodyRoom = 0.0f;
 Vec3f sHandPos;
 
 bool sSwapped = false;
@@ -569,14 +572,14 @@ const Clip* Find(const std::string& name) {
     return it == sClips.end() ? nullptr : &it->second;
 }
 
-void Play(Track& t, const Clip* clip, float frame) {
+void Play(Track& t, const Clip* clip, float frame, int blend = kFadeTicks) {
     if (clip == nullptr) {
         return;
     }
     if (t.clip != clip) {
         if (t.valid) {
             t.from = t.out;
-            t.fade = kFadeTicks;
+            t.fade = t.fadeLength = blend;
         }
         t.clip = clip;
     }
@@ -587,7 +590,7 @@ void Finish(Track& t, bool loop) {
     const float last = (float)(t.clip->frames - 1);
     Pose p = Sample(*t.clip, loop ? t.frame : std::min(t.frame, last));
     if (t.fade > 0) {
-        const float k = 1.0f - (float)--t.fade / kFadeTicks;
+        const float k = 1.0f - (float)--t.fade / (float)t.fadeLength;
         p.root = Lerp(t.from.root, p.root, k);
         for (int l = 1; l < kLimbs; l++) {
             p.rot[l] = Blend(t.from.rot[l], p.rot[l], k, false);
@@ -1132,13 +1135,23 @@ void Push(float forward, float right) {
     sVelZ = v.z;
 }
 
+// Which way his speed takes him compared with where he faces: 0 forward, 1 back, 2 left, 3 right, -1 for too slow to say.
+int Carried(float slowest, float bias) {
+    const float yaw = sYaw * (3.14159265f / 180.0f);
+    const float f = sVelX * sinf(yaw) + sVelZ * cosf(yaw), r = sVelZ * sinf(yaw) - sVelX * cosf(yaw);
+    if (fabsf(r) > fabsf(f) * bias) {
+        return fabsf(r) < slowest ? -1 : r > 0.0f ? 3 : 2;
+    }
+    return fabsf(f) < slowest ? -1 : f > 0.0f ? 0 : 1;
+}
+
 void Launch(Player* p, float up) {
     const float v = up * BodyScale() / 30.0f;
     if (p->actionFunc != Player_Action_8084411C) {
         func_80838940(p, nullptr, v, gPlayState, NA_SE_VO_LI_SWORD_N);
     }
     p->actor.velocity.y = v;
-    sAirHold = "BOTH_INAIR1";
+    sAirWay = 0;
     sAir = true;
     sAirTicks = 0;
     sFlipped = sForced = sSlowFall = false;
@@ -2135,8 +2148,7 @@ void Move(Player* p) {
         // A flip that is over keeps its last pose until he lands. Other moves that end in the air settle into a hanging one.
         const bool flip = sAct == FLIP && sAir && sActName.rfind("BOTH_FLIP_", 0) == 0;
         if (Left() <= 0.0f && !flip) {
-            sAirHold = sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ? "BOTH_FORCEINAIR1" : "BOTH_INAIR1";
-            sAirClip = sAirHold;
+            sAirClip = sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ? "BOTH_FORCEINAIR1" : "BOTH_INAIR1";
             EndAct();
         }
     }
@@ -2220,8 +2232,11 @@ void Move(Player* p) {
             } else if (sAct == NO_ACT && (hard || sForced || sSlowFall)) {
                 sVelX *= 0.5f;
                 sVelZ *= 0.5f;
-                sLandClip = leap ? "BOTH_FORCELONGLEAP_LAND" : backward ? "BOTH_LANDBACK1" : "BOTH_LAND1";
-                sLand = leap ? 12 : 5;
+                static const char* const kLand[][4] = { { "BOTH_LAND1", "BOTH_LANDBACK1", "BOTH_LANDLEFT1", "BOTH_LANDRIGHT1" },
+                                                        { "BOTH_FORCELAND1", "BOTH_FORCELANDBACK1", "BOTH_FORCELANDLEFT1", "BOTH_FORCELANDRIGHT1" } };
+                sLandClip = leap ? "BOTH_FORCELONGLEAP_LAND" : backward ? "BOTH_LANDBACK1" : kLand[sForced][sAirWay];
+                const Clip* land = Find(sLandClip);
+                sLand = land != nullptr ? land->frames : 5;
             }
             sSlowFall = sForced = sFlipped = false;
         }
@@ -2266,7 +2281,7 @@ void Move(Player* p) {
             sAir = true;
             sAirTicks = 6;
             sJumpStartY = p->actor.world.pos.y;
-            sAirClip = sAirHold = "BOTH_INAIR1";
+            sAirClip = "BOTH_INAIR1";
             sJumpHeld = jump;
             sJumped = false;
             sSlowFall = sForced = sFlipped = false;
@@ -2290,7 +2305,8 @@ void Move(Player* p) {
                     if (power && sAirTicks % 2 == 0) { // fifty points a second for as long as it lifts him
                         SpendForce(5.0f, 1.0f);
                     }
-                    if (!sForced) {
+                    const bool starting = !sForced;
+                    if (starting) {
                         PlaySound("force/jump", BODY);
                     }
                     sForced = true;
@@ -2300,6 +2316,12 @@ void Move(Player* p) {
                                           : sMoveF < 0 ? "BOTH_FLIP_B"
                                           : sMoveR > 0 ? "BOTH_FLIP_R"
                                                        : "BOTH_FLIP_L");
+                    } else if (starting && level > 1 && sAct == NO_ACT) { // carried along without steering
+                        static const char* const kUp[] = { "BOTH_FORCEJUMP1", "BOTH_FORCEJUMPBACK1", "BOTH_FORCEJUMPLEFT1", "BOTH_FORCEJUMPRIGHT1" };
+                        if (const int way = Carried(150.0f, 1.5f); way >= 0) {
+                            sAirWay = way;
+                            sAirClip = kUp[way];
+                        }
                     }
                 }
             } else if (jumpPressed && level == 3 && (sMoveF != 0 || sMoveR != 0) && (sAct == NO_ACT || sAct == FLIP)) {
@@ -2515,7 +2537,7 @@ void ActionHook(Player* p, Input* input, bool* should) {
 void PickLegs(Player* p) {
     const float going = sControl ? p->linearVelocity * 30.0f / BodyScale() : 0.0f;
     if (sControl && sAct != NO_ACT && !(sAct == ATTACK && ArmsOnlyName(sActName) && going > 10.0f)) {
-        Play(sLegs, sActClip, sActFrame);
+        Play(sLegs, sActClip, sActFrame, kQuickFade);
         Finish(sLegs, false);
         return;
     }
@@ -2539,19 +2561,20 @@ void PickLegs(Player* p) {
     }
     // Swinging from a standstill uses the whole body.
     if (sControl && sPhase != READY && sSwing != nullptr && going < 10.0f && !sAir && !sCrouch) {
-        Play(sLegs, sSwing, sSwingFrame);
+        Play(sLegs, sSwing, sSwingFrame, sPhase == PARRY ? 1 : kQuickFade);
         Finish(sLegs, false);
         return;
     }
     // A dip in the ground is not a fall yet, so his feet keep going.
     if (sControl && sAir && !(sAirTicks >= 6 && sAirTicks < 9 && strcmp(sAirClip, "BOTH_INAIR1") == 0)) {
-        const Clip *up = Find(sAirClip), *hold = Find(sAirHold);
-        if (up != nullptr && sLegs.clip == up && sLegs.frame + up->fps / 20.0f < (float)(up->frames - 1)) {
-            sLegs.frame += up->fps / 20.0f;
-        } else if (up != nullptr && sLegs.clip != up && p->actor.velocity.y > 0.0f && sLegs.clip != hold) {
-            Play(sLegs, up, 0.0f);
-        } else {
-            Play(sLegs, hold, 0.0f);
+        const Clip* up = Find(sAirClip);
+        if (p->actor.velocity.y <= 0.0f && !sJumpHeld) { // on the way down, and no longer asking for more
+            static const char* const kHang[][4] = { { "BOTH_INAIR1", "BOTH_INAIRBACK1", "BOTH_INAIRLEFT1", "BOTH_INAIRRIGHT1" },
+                                                    { "BOTH_FORCEINAIR1", "BOTH_FORCEINAIRBACK1", "BOTH_FORCEINAIRLEFT1", "BOTH_FORCEINAIRRIGHT1" } };
+            sAirWay = std::max(0, Carried(1.0f, 1.0f));
+            Play(sLegs, Find(kHang[sForced][sAirWay]), 0.0f);
+        } else if (up != nullptr) { // the leap itself, then its last pose
+            Play(sLegs, up, sLegs.clip == up ? std::min(sLegs.frame + up->fps / 20.0f, (float)(up->frames - 1)) : 0.0f, kQuickFade);
         }
         Finish(sLegs, false);
         return;
@@ -2560,9 +2583,9 @@ void PickLegs(Player* p) {
     const bool back = sControl ? sMoveF < 0 && !sFixed : ABS((s16)(p->yaw - p->actor.shape.rot.y)) > 0x5000;
     const Clip* clip;
     float natural = 0.0f; // speed at which the clip plays at its own rate
-    if (sLand > 0 && speed < 20.0f) {
+    if (sLand > 0 && speed < 20.0f && !sCrouch) {
         const Clip* land = Find(sLandClip);
-        Play(sLegs, land, sLegs.clip == land ? sLegs.frame + land->fps / 20.0f : 0.0f);
+        Play(sLegs, land, sLegs.clip == land ? sLegs.frame + land->fps / 20.0f : 0.0f, kQuickFade);
         sLand--;
         Finish(sLegs, false);
         return;
@@ -2591,7 +2614,7 @@ void PickLegs(Player* p) {
 
 void PickTorso(Player* p) {
     if (sControl && (sAct == ROLL || sAct == ATTACK || sAct == KICK || sAct == WALL_GRAB)) {
-        Play(sTorso, sActClip, sActFrame);
+        Play(sTorso, sActClip, sActFrame, kQuickFade);
         Finish(sTorso, false);
         return;
     }
@@ -2601,7 +2624,7 @@ void PickTorso(Player* p) {
         return;
     }
     if (sControl && sPhase != READY && sSwing != nullptr) {
-        Play(sTorso, sSwing, sSwingFrame);
+        Play(sTorso, sSwing, sSwingFrame, sPhase == PARRY ? 1 : kQuickFade);
         Finish(sTorso, false);
         return;
     }
@@ -2617,7 +2640,7 @@ void PickTorso(Player* p) {
     if (stance) {
         Play(sTorso, Find(Stance()), 0.0f);
     } else {
-        Play(sTorso, sLegs.clip, sLegs.frame);
+        Play(sTorso, sLegs.clip, sLegs.frame, sAir ? kQuickFade : kFadeTicks);
     }
     Finish(sTorso, sLand == 0 && !sAir && sAct == NO_ACT);
 }
@@ -2640,10 +2663,12 @@ void PutAwayOldGear(Player* p) {
 
 // A footstep on whatever he is standing on.
 void Step(Player* p, bool heavy) {
-    static const char* const kFloor[] = { "dirt", "sand", "stone", "dirt", "water", "water", "water", "mud",
-                                          "grass", "metal", "wood", "stone", "stone", "stone", "dirt", "snow" };
-    static const bool kStep[] = { true, false, true, true, false, false, false, false,
-                                  true, true, false, true, true, true, true, true };
+    // In the game's own order: earth, sand, stone, flesh, shallow and deep water, tall grass, lava, grass, bridge, wood, soft
+    // earth, ice, carpet. Academy steps on flesh and ice as if they were stone.
+    static const char* const kFloor[] = { "dirt", "sand", "stone", "stone", "water", "water", "grass", "mud",
+                                          "grass", "wood", "wood", "dirt", "stone", "rug", "dirt", "snow" };
+    static const bool kStep[] = { true, false, true, true, false, false, true, false,
+                                  true, false, false, true, true, true, true, true };
     if (!(p->actor.bgCheckFlags & 1) && sAct != WALL_RUN && sAct != WALL_UP) {
         return;
     }
@@ -2713,6 +2738,7 @@ void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
         sCastGlow--;
         PushFx(sLeftHand);
     }
+    Math_StepToF(&sBodyRoom, sAir && !Swinging() ? 1.0f : 0.0f, 0.34f);
     Math_StepToF(&sHeadRoom, Swinging() ? 0.0f : LINK_IS_ADULT ? 3.5f : 2.0f, 1.0f);
     sGlowSize = Between(2.55f, 3.0f);
     sCoreSize = Between(0.775f, 1.225f);
@@ -3041,6 +3067,23 @@ void DrawLight(GraphicsContext* gfxCtx, Gfx*& g, const std::string& color, float
         ob = { -ob.x, -ob.y, -ob.z };
     }
 
+    // Academy's Dynamic Glow blurs the light across the screen itself, about eight and a half dots of 320 any way, so the
+    // haze reaches further around a blade that is further off. The picture was blurred beforehand the same way,
+    // and goes underneath because the blade stays white-hot through it.
+    if (auto it = sTex.find("haze_" + color); it != sTex.end()) {
+        const Vec3f to = { eye.x - (start + end) * 0.5f, eye.y, eye.z };
+        const float far_ = sqrtf(to.x * to.x + to.y * to.y + to.z * to.z) / kBladeUnit;
+        const float reach = 3.0f + 0.0446f * std::clamp(far_, 40.0f, 400.0f), big = reach * kBladeUnit;
+        const Vec3f ha = across(a, reach), hb = across(b, reach);
+        const float in = std::min(big, fabsf(end - start) * 0.5f);
+        LoadTexTile(g, it->second);
+        const Row haze[] = { { shift(a, oa, big), ha, 0.0f },
+                             { { start + dir * in, 0, 0 }, ha, 1.0f },
+                             { { end - dir * in, 0, 0 }, hb, 1.0f },
+                             { shift(b, ob, big), hb, 0.0f } };
+        DrawRibbon(gfxCtx, g, it->second, haze, 4);
+    }
+
     LoadTexTile(g, sTex["blob_" + color]);
     const float h = sHiltGlow * kBladeUnit;
     const Vec3f sh = Scaled(sa, h);
@@ -3158,18 +3201,64 @@ Quat FromMatrix(const MtxF& m, float scale) {
     return q;
 }
 
+// A turn and a move together make a swing around some point: for a hand, his shoulder. Going around that point keeps
+// everything at its full length on the way, which a straight line between the two would not.
+Vec3f Around(const Vec3f& from, const Vec3f& to, const Quat& turn, float t) {
+    const float sine = sqrtf(turn.x * turn.x + turn.y * turn.y + turn.z * turn.z);
+    if (sine < 0.03f) {
+        return Lerp(from, to, t);
+    }
+    const Vec3f u = { turn.x / sine, turn.y / sine, turn.z / sine }, d = { to.x - from.x, to.y - from.y, to.z - from.z };
+    const float along = u.x * d.x + u.y * d.y + u.z * d.z, half = atan2f(sine, turn.w), cot = turn.w / sine * 0.5f;
+    const Vec3f flat = { d.x - u.x * along, d.y - u.y * along, d.z - u.z * along };
+    const Vec3f side = { u.y * flat.z - u.z * flat.y, u.z * flat.x - u.x * flat.z, u.x * flat.y - u.y * flat.x };
+    const Vec3f arm = { -flat.x * 0.5f - side.x * cot, -flat.y * 0.5f - side.y * cot, -flat.z * 0.5f - side.z * cot };
+    const float c = cosf(2.0f * half * t), n = sinf(2.0f * half * t);
+    const Vec3f over = { u.y * arm.z - u.z * arm.y, u.z * arm.x - u.x * arm.z, u.x * arm.y - u.y * arm.x };
+    auto at = [&](float from_, float arm_, float over_, float u_) { return from_ - arm_ + arm_ * c + over_ * n + u_ * along * t; };
+    return { at(from.x, arm.x, over.x, u.x), at(from.y, arm.y, over.y, u.y), at(from.z, arm.z, over.z, u.z) };
+}
+
+Quat Turn(const Quat& a, Quat b, float t) { // evenly, unlike a plain blend
+    float d = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+    if (d < 0.0f) {
+        b = { -b.w, -b.x, -b.y, -b.z };
+        d = -d;
+    }
+    if (d > 0.9995f) {
+        return Blend(a, b, t, false);
+    }
+    const float w = acosf(std::min(1.0f, d)), n = sinf(w), p = sinf((1.0f - t) * w) / n, q = sinf(t * w) / n;
+    return { a.w * p + b.w * q, a.x * p + b.x * q, a.y * p + b.y * q, a.z * p + b.z * q };
+}
+
 // Where the blade was, part way back to the last tick.
-MtxF Back(const MtxF& now, const MtxF& was, float t) {
-    const float size = sqrtf(now.xx * now.xx + now.yx * now.yx + now.zx * now.zx);
-    const float old = sqrtf(was.xx * was.xx + was.yx * was.yx + was.zx * was.zx);
-    const Quat q = Blend(FromMatrix(now, size), FromMatrix(was, old), t, false);
+MtxF Back(const MtxF& now, const MtxF& was, float t, bool swing = true) {
+    const float a = sqrtf(now.xx * now.xx + now.yx * now.yx + now.zx * now.zx);
+    const float b = sqrtf(was.xx * was.xx + was.yx * was.yx + was.zx * was.zx);
+    const float size = a + (b - a) * t;
+    const Quat from = FromMatrix(now, a), to = FromMatrix(was, b), q = Turn(from, to, t);
+    Quat turn = Mul(to, { from.w, -from.x, -from.y, -from.z });
+    if (turn.w < 0.0f) {
+        turn = { -turn.w, -turn.x, -turn.y, -turn.z };
+    }
+    const Vec3f start = { now.xw, now.yw, now.zw }, end = { was.xw, was.yw, was.zw };
+    const Vec3f at = swing ? Around(start, end, turn, t) : Lerp(start, end, t);
     MtxF m = {};
     m.xx = (1 - 2 * (q.y * q.y + q.z * q.z)) * size, m.xy = 2 * (q.x * q.y - q.w * q.z) * size, m.xz = 2 * (q.x * q.z + q.w * q.y) * size;
     m.yx = 2 * (q.x * q.y + q.w * q.z) * size, m.yy = (1 - 2 * (q.x * q.x + q.z * q.z)) * size, m.yz = 2 * (q.y * q.z - q.w * q.x) * size;
     m.zx = 2 * (q.x * q.z - q.w * q.y) * size, m.zy = 2 * (q.y * q.z + q.w * q.x) * size, m.zz = (1 - 2 * (q.x * q.x + q.y * q.y)) * size;
-    m.xw = now.xw + (was.xw - now.xw) * t, m.yw = now.yw + (was.yw - now.yw) * t, m.zw = now.zw + (was.zw - now.zw) * t;
+    m.xw = at.x, m.yw = at.y, m.zw = at.z;
     m.ww = 1.0f;
     return m;
+}
+
+// Only turned, moved and evenly sized, so it can be taken apart into those.
+bool Plain(const MtxF& m) {
+    const float a = m.xx * m.xx + m.yx * m.yx + m.zx * m.zx, b = m.xy * m.xy + m.yy * m.yy + m.zy * m.zy,
+                c = m.xz * m.xz + m.yz * m.yz + m.zz * m.zz, slack = a * 0.02f;
+    return a > 1e-12f && fabsf(a - b) < slack && fabsf(a - c) < slack && fabsf(m.xx * m.xy + m.yx * m.yy + m.zx * m.zy) < slack &&
+           fabsf(m.xx * m.xz + m.yx * m.yz + m.zx * m.zz) < slack && fabsf(m.xy * m.xz + m.yy * m.yz + m.zy * m.zz) < slack;
 }
 
 } // namespace
@@ -3375,12 +3464,8 @@ static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, 
 
 // Link's head is far bigger than the one these moves were made for. When a blade would cut through it, the blade is
 // tipped just far enough to slide past.
-static void ClearHead(const char* hiltName) {
-    if (!sHeadKnown) {
-        return;
-    }
+static void ClearBall(const char* hiltName, const Vec3f& ball, float radius) {
     const Hilt& h = sHilts[hiltName];
-    const float radius = (LINK_IS_ADULT ? 6.5f : 7.5f) + sHeadRoom;
     Vec3f zero = { 0, 0, 0 }, ahead = { 1000.0f, 0, 0 }, o, a;
     Matrix_MultVec3f(&zero, &o);
     Matrix_MultVec3f(&ahead, &a);
@@ -3390,8 +3475,9 @@ static void ClearHead(const char* hiltName) {
         return;
     }
     d = { d.x / scale, d.y / scale, d.z / scale };
-    const Vec3f c = { sHeadCenter.x - o.x, sHeadCenter.y - o.y, sHeadCenter.z - o.z };
+    const Vec3f c = { ball.x - o.x, ball.y - o.y, ball.z - o.z };
     const float along = c.x * d.x + c.y * d.y + c.z * d.z, dist = sqrtf(c.x * c.x + c.y * c.y + c.z * c.z);
+    radius = std::min(radius, dist * 0.95f); // his hand may be closer than that
     const float reach = (h.length + fabsf(h.blade1)) * scale / 1000.0f + radius;
     if (dist < 0.1f || fabsf(along) > reach || (along < 0.0f && h.blade2 == 0.0f)) {
         return;
@@ -3416,6 +3502,87 @@ static void ClearHead(const char* hiltName) {
     Matrix_RotateAxis(need - now, &local, MTXMODE_APPLY);
 }
 
+// Jumps tuck his arms and legs in close. Then the blade takes the smallest tilt that clears his head, body and knees all
+// at once, easing from one tick to the next.
+static void ClearBody(const char* hiltName, int hand) {
+    static Vec3f was[2];
+    static u32 when[2];
+    const Hilt& h = sHilts[hiltName];
+    MtxF m;
+    Matrix_Get(&m);
+    const float scale = sqrtf(m.xx * m.xx + m.yx * m.yx + m.zx * m.zx);
+    if (scale < 1e-6f) {
+        return;
+    }
+    const float size = LINK_IS_ADULT ? 1.0f : 0.75f;
+    struct Ball {
+        Vec3f at;
+        float radius;
+    } balls[5] = { { sHeadCenter, sHeadKnown ? LINK_IS_ADULT ? 7.0f : 8.0f : 0.0f } };
+    for (int i = 0; i < 4; i++) {
+        balls[i + 1] = { sBody[i], (i < 2 ? 6.5f : 4.5f) * size * sBodyRoom };
+    }
+    for (Ball& b : balls) { // into the hand's own space
+        const Vec3f d = { b.at.x - m.xw, b.at.y - m.yw, b.at.z - m.zw };
+        const float n = 1.0f / (scale * scale);
+        b.at = { (m.xx * d.x + m.yx * d.y + m.zx * d.z) * n, (m.xy * d.x + m.yy * d.y + m.zy * d.z) * n,
+                 (m.xz * d.x + m.yz * d.y + m.zz * d.z) * n };
+        b.radius /= scale;
+    }
+    const float grow = LINK_IS_ADULT ? 1.0f : kChildScale, near_ = h.blade1 * grow, long_ = h.length * grow;
+    auto inside = [&](const Vec3f& d) { // how deep the blades reach into him this way
+        float sum = 0.0f;
+        for (const Ball& b : balls) {
+            const float along = b.at.x * d.x + b.at.y * d.y + b.at.z * d.z;
+            for (float way : { 1.0f, -1.0f }) {
+                if (way < 0.0f && h.blade2 == 0.0f) {
+                    continue;
+                }
+                const float t = std::clamp(along * way, near_, near_ + long_) * way;
+                const float x = b.at.x - d.x * t, y = b.at.y - d.y * t, z = b.at.z - d.z * t;
+                sum += std::max(0.0f, b.radius - sqrtf(x * x + y * y + z * z));
+            }
+        }
+        return sum * scale;
+    };
+    Vec3f best = { 1.0f, 0.0f, 0.0f };
+    float least = inside(best) * 20.0f;
+    for (int ring = 1; ring <= 15 && least > (float)ring * 6.0f; ring++) {
+        const float a = (float)ring * 6.0f * (3.14159265f / 180.0f);
+        for (int k = 0; k < 16; k++) {
+            const float w = (float)k * (3.14159265f / 8.0f);
+            const Vec3f d = { cosf(a), sinf(a) * cosf(w), sinf(a) * sinf(w) };
+            const float cost = inside(d) * 20.0f + (float)ring * 6.0f;
+            if (cost < least) {
+                least = cost;
+                best = d;
+            }
+        }
+    }
+    const u32 frame = gPlayState->gameplayFrames;
+    if (when[hand] + 1 == frame || when[hand] == frame) {
+        best = Scaled(Lerp(was[hand], best, 0.5f), 1.0f);
+    } else {
+        best = Scaled(Lerp({ 1.0f, 0.0f, 0.0f }, best, 0.5f), 1.0f);
+    }
+    was[hand] = best;
+    when[hand] = frame;
+    Vec3f axis = { 0.0f, -best.z, best.y };
+    const float n = sqrtf(axis.y * axis.y + axis.z * axis.z);
+    if (n > 0.001f) {
+        axis = { 0.0f, axis.y / n, axis.z / n };
+        Matrix_RotateAxis(atan2f(n, best.x), &axis, MTXMODE_APPLY);
+    }
+}
+
+static void ClearHead(const char* hiltName, int hand) {
+    if (sBodyRoom > 0.0f) {
+        ClearBody(hiltName, hand);
+    } else if (sHeadKnown) {
+        ClearBall(hiltName, sHeadCenter, (LINK_IS_ADULT ? 6.5f : 7.5f) + sHeadRoom);
+    }
+}
+
 // Outside the namespace because OPEN_DISPS declares game functions where it is used.
 static void DrawSaber(PlayState* play, Player* p, const char* hiltName, int hand) {
     const float k = LINK_IS_ADULT ? 1.0f : kChildScale;
@@ -3430,10 +3597,17 @@ static void DrawSaber(PlayState* play, Player* p, const char* hiltName, int hand
             const Vec3s a = ToEuler(sPose.blade[hand]);
             Matrix_RotateZYX(a.x, a.y, a.z, MTXMODE_APPLY);
         }
-        ClearHead(hiltName);
+        ClearHead(hiltName, hand);
         Matrix_Scale(k, k, k, MTXMODE_APPLY);
     }
+    const bool away = hand == 0 && sThrow != HELD;
+    if (away) {
+        FrameInterpolation_RecordOpenChild(&sThrowSpin, 0);
+    }
     DrawHiltAndBlades(play, p, hiltName, hand);
+    if (away) {
+        FrameInterpolation_RecordCloseChild();
+    }
     Matrix_Pop();
 }
 
@@ -3557,6 +3731,22 @@ extern "C" void JediMode_BeginTick(PlayState* play) {
         sWorldRuns = sWorldAt + sScale > 1.001f;
         sWorldAt += sScale - (sWorldRuns ? 1.0f : 0.0f);
     }
+}
+
+// How the pictures between ticks should move something: 0 straight, 1 swinging as Link's limbs do, 2 spinning in place.
+extern "C" s32 JediMode_ArcKind(const void* key) {
+    if (key == &sThrowSpin) {
+        return 2;
+    }
+    return sPoseValid && gPlayState != nullptr && key == GET_PLAYER(gPlayState) ? 1 : 0;
+}
+
+extern "C" s32 JediMode_Arc(s32 kind, const MtxF* was, const MtxF* now, f32 step, MtxF* out) {
+    if (kind == 0 || !Plain(*was) || !Plain(*now)) {
+        return false;
+    }
+    *out = Back(*was, *now, step, kind == 1);
+    return true;
 }
 
 extern "C" s32 JediMode_WorldRuns(void) {
@@ -3820,6 +4010,14 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
     }
     if (limbIndex == PLAYER_LIMB_ROOT) {
         sHeadKnown = false;
+    } else if (limbIndex == PLAYER_LIMB_UPPER) {
+        const float k = LINK_IS_ADULT ? 1.0f : 0.7f;
+        Vec3f chest = { 1100.0f * k, 0.0f, 0.0f }, belly = { 300.0f * k, 0.0f, 0.0f };
+        Matrix_MultVec3f(&chest, &sBody[0]);
+        Matrix_MultVec3f(&belly, &sBody[1]);
+    } else if (limbIndex == PLAYER_LIMB_R_SHIN || limbIndex == PLAYER_LIMB_L_SHIN) {
+        Vec3f knee = { 0.0f, 0.0f, 0.0f };
+        Matrix_MultVec3f(&knee, &sBody[limbIndex == PLAYER_LIMB_R_SHIN ? 2 : 3]);
     } else if (limbIndex == PLAYER_LIMB_HEAD) {
         Vec3f middle = LINK_IS_ADULT ? Vec3f{ 150.0f, -330.0f, 0.0f } : Vec3f{ 150.0f, -420.0f, 0.0f };
         Matrix_MultVec3f(&middle, &sHeadCenter);

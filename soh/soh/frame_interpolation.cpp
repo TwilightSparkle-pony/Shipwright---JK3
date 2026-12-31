@@ -212,6 +212,7 @@ struct InterpolateCtx {
     Vec3f tmp_vec3f;
     Vec3s tmp_vec3s;
     MtxF actor_mtx;
+    s32 arc = 0;
 
     MtxF* new_replacement(Mtx* addr) {
         return &mtx_replacements[addr];
@@ -297,6 +298,15 @@ struct InterpolateCtx {
 
     // Slowed actors glide from their own last step to this one, over however many ticks that takes.
     void interpolate_child(Path* old_path, Path* new_path, Path* slowed_path, const void* key) {
+        const s32 outer = arc;
+        if (const s32 kind = JediMode_ArcKind(key); kind != 0) {
+            arc = kind;
+        }
+        interpolate_slowed(old_path, new_path, slowed_path, key);
+        arc = outer;
+    }
+
+    void interpolate_slowed(Path* old_path, Path* new_path, Path* slowed_path, const void* key) {
         if (slowed_path == nullptr || !JediMode_IsSlowed(key)) {
             interpolate_branch(old_path, new_path, slowed_path);
             return;
@@ -433,10 +443,14 @@ struct InterpolateCtx {
                         case Op::MatrixToMtx: {
                             //*new_replacement(new_op.matrix_to_mtx.dest) = *Matrix_GetCurrent();
                             if (old_op.matrix_to_mtx.has_adjusted && new_op.matrix_to_mtx.has_adjusted) {
-                                interpolate_mtxf(&tmp_mtxf, &old_op.matrix_to_mtx.src, &new_op.matrix_to_mtx.src);
+                                if (!JediMode_Arc(arc, &old_op.matrix_to_mtx.src, &new_op.matrix_to_mtx.src, step,
+                                                  &tmp_mtxf)) {
+                                    interpolate_mtxf(&tmp_mtxf, &old_op.matrix_to_mtx.src, &new_op.matrix_to_mtx.src);
+                                }
                                 SkinMatrix_MtxFMtxFMult(&actor_mtx, &tmp_mtxf,
                                                         new_replacement(new_op.matrix_to_mtx.dest));
-                            } else {
+                            } else if (!JediMode_Arc(arc, &old_op.matrix_to_mtx.src, &new_op.matrix_to_mtx.src, step,
+                                                     new_replacement(new_op.matrix_to_mtx.dest))) {
                                 interpolate_mtxf(new_replacement(new_op.matrix_to_mtx.dest), &old_op.matrix_to_mtx.src,
                                                  &new_op.matrix_to_mtx.src);
                             }

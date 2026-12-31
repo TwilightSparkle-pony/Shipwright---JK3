@@ -25,6 +25,9 @@ s32 JediMode_IsSlowing(void);
 // For the pictures between ticks: whether this actor or effect is slowed, and how far through its step it should be shown.
 s32 JediMode_IsSlowed(const void* key);
 f32 JediMode_WorldStep(f32 step);
+// Swings Link's limbs and blades around between ticks. Arc is false when a matrix cannot be taken apart that way.
+s32 JediMode_ArcKind(const void* key);
+s32 JediMode_Arc(s32 kind, const MtxF* was, const MtxF* now, f32 step, MtxF* out);
 // Adds the saber's sounds to a block of the game's own, on the audio thread.
 void JediMode_MixAudio(s16* samples, u32 frames);
 // The equipment page: which column of a row is worn, picking a saber (0 single, 1 dual, 2 staff), and its picture and name.
