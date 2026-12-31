@@ -223,6 +223,15 @@ struct Contact { // where each blade touched something solid last
     float reach = 1.0f; // how much of the blade is left after being cut short
 };
 Contact sContact[2];
+float sBladeEnds[2][2]; // where each blade starts and stops along its own axis, for the trail
+struct Past {
+    MtxF at;
+    u32 frame = 0;
+} sPast[2];
+float sGlowSize = 3.0f, sCoreSize = 1.0f, sHiltGlow = 5.6f; // these shimmer a little
+LightInfo sLightInfo;
+LightNode* sLight = nullptr;
+float sHeadRoom = 0.0f; // extra distance kept from his hair when he is not swinging
 
 float Between(float a, float b) {
     return a + (b - a) * Rand_ZeroOne();
@@ -699,7 +708,7 @@ bool Load() {
     }
     SPDLOG_INFO("Jedi Mode: {} moves, {} textures, {} hilts, ok={}", sClips.size(), sTex.size(), sHilts.size(), ok);
     return ok && sHilts.count("saber_1") && sHilts.count("saber_dual_1") && sTex.count("saber_1") &&
-           sTex.count("saber_dual_1") && sTex.count("line_blue") && sTex.count("glow_blue");
+           sTex.count("saber_dual_1") && sTex.count("core_blue") && sTex.count("halo_blue") && sTex.count("blob_blue");
 }
 
 bool MenuOpen() {
@@ -2094,6 +2103,19 @@ void HitSounds(Player* p) {
 
 void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
     UpdateFx();
+    Math_StepToF(&sHeadRoom, Swinging() ? 0.0f : LINK_IS_ADULT ? 3.5f : 2.0f, 1.0f);
+    sGlowSize = Between(2.55f, 3.0f);
+    sCoreSize = Between(0.775f, 1.225f);
+    sHiltGlow = Between(5.5f, 5.75f);
+    // The blade lights up whatever is near it.
+    if (sLight == nullptr) {
+        Lights_PointNoGlowSetInfo(&sLightInfo, 0, 0, 0, 0, 0, 0, 0);
+        sLight = LightContext_InsertLight(gPlayState, &gPlayState->lightCtx, &sLightInfo);
+    }
+    static const u8 kShine[][3] = { { 51, 102, 255 }, { 51, 255, 51 }, { 255, 51, 51 }, { 255, 255, 51 }, { 255, 128, 26 }, { 230, 51, 255 } };
+    const u8* c = kShine[sColor];
+    const float reach = on ? ((sType == STAFF ? 35.2f : 44.0f) * 1.4f + Between(0.0f, 3.0f)) * sExtend * (LINK_IS_ADULT ? 0.866f : 0.6f) : 0.0f;
+    Lights_PointNoGlowSetInfo(&sLightInfo, (s16)sBladeMiddle.x, (s16)sBladeMiddle.y, (s16)sBladeMiddle.z, c[0], c[1], c[2], (s16)reach);
     static bool wasOn = false;
     if (on && sExtend == 0.0f) {
         PlaySound("saber/saberon", WEAPON);
@@ -2332,31 +2354,92 @@ void LoadTex(Gfx*& g, const Tex& t) {
                         mt, G_TX_NOLOD, G_TX_NOLOD);
 }
 
-// A strip along the blade that always turns its flat side to the camera.
-void DrawStrip(GraphicsContext* gfxCtx, Gfx*& g, const Tex& t, const float* x, const float* v, int rows, float half,
-               const Vec3f& eye) {
-    float sy = -eye.z, sz = eye.y;
-    const float n = sqrtf(sy * sy + sz * sz);
-    if (n < 1.0f) {
-        return;
-    }
-    sy *= half / n, sz *= half / n;
-    Vtx* vtx = (Vtx*)Graph_Alloc(gfxCtx, rows * 2 * sizeof(Vtx));
-    for (int i = 0; i < rows * 2; i++) {
+// For pictures too big to load in one block.
+void LoadTexTile(Gfx*& g, const Tex& t) {
+    gDPPipeSync(g++);
+    gSPTexture(g++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
+    gDPLoadTextureTile(g++, (uintptr_t)t.data, G_IM_FMT_RGBA, G_IM_SIZ_32b, t.w, t.h, 0, 0, t.w - 1, t.h - 1, 0, G_TX_CLAMP,
+                       G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+}
+
+constexpr float kBladeUnit = 86.549f; // one of Academy's units, in the space the blade is drawn in
+
+struct Row {
+    Vec3f mid, side;
+    float v;
+};
+
+// A ribbon through the given rows, each reaching the same way to both sides.
+void DrawRibbon(GraphicsContext* gfxCtx, Gfx*& g, const Tex& t, const Row* rows, int count) {
+    Vtx* vtx = (Vtx*)Graph_Alloc(gfxCtx, count * 2 * sizeof(Vtx));
+    for (int i = 0; i < count * 2; i++) {
+        const Row& r = rows[i / 2];
         const float side = (i & 1) ? 1.0f : -1.0f;
         vtx[i] = {};
-        vtx[i].v.ob[0] = (s16)x[i / 2];
-        vtx[i].v.ob[1] = (s16)(sy * side);
-        vtx[i].v.ob[2] = (s16)(sz * side);
+        vtx[i].v.ob[0] = (s16)(r.mid.x + r.side.x * side);
+        vtx[i].v.ob[1] = (s16)(r.mid.y + r.side.y * side);
+        vtx[i].v.ob[2] = (s16)(r.mid.z + r.side.z * side);
         vtx[i].v.tc[0] = (s16)((i & 1) ? (t.w - 1) * 32 : 0);
-        vtx[i].v.tc[1] = (s16)(v[i / 2] * (float)((t.h - 1) * 32));
+        vtx[i].v.tc[1] = (s16)(r.v * (float)((t.h - 1) * 32));
         vtx[i].v.cn[0] = vtx[i].v.cn[1] = vtx[i].v.cn[2] = vtx[i].v.cn[3] = 255;
     }
-    LoadTex(g, t);
-    gSPVertex(g++, (uintptr_t)vtx, rows * 2, 0);
-    for (int i = 0; i < rows - 1; i++) {
+    gSPVertex(g++, (uintptr_t)vtx, count * 2, 0);
+    for (int i = 0; i < count - 1; i++) {
         gSP2Triangles(g++, i * 2, i * 2 + 1, i * 2 + 2, 0, i * 2 + 1, i * 2 + 3, i * 2 + 2, 0);
     }
+}
+
+Vec3f Cross(const Vec3f& a, const Vec3f& b) {
+    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
+Vec3f Scaled(Vec3f v, float length) {
+    const float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    return n > 1e-6f ? Vec3f{ v.x / n * length, v.y / n * length, v.z / n * length } : Vec3f{ 0.0f, length, 0.0f };
+}
+
+// Academy strings some twenty soft glows along the blade, adding their light together, and lays a white-hot core over them.
+// Added light cannot be drawn here, so the glows were summed up beforehand into one picture: a rounded end that runs into
+// the blade's even middle.
+void DrawLight(GraphicsContext* gfxCtx, Gfx*& g, const std::string& color, float start, float end, const Vec3f& eye) {
+    const float dir = end > start ? 1.0f : -1.0f;
+    const Vec3f a = { start, 0, 0 }, b = { end, 0, 0 };
+    auto across = [&](const Vec3f& p, float size) {
+        return Scaled(Cross({ dir, 0, 0 }, { eye.x - p.x, eye.y - p.y, eye.z - p.z }), size * kBladeUnit);
+    };
+    auto outward = [&](const Vec3f& p, const Vec3f& side) { // away from the blade, flat to the camera
+        return Scaled(Cross(side, { eye.x - p.x, eye.y - p.y, eye.z - p.z }), 1.0f);
+    };
+    auto shift = [](const Vec3f& p, const Vec3f& d, float by) { return Vec3f{ p.x + d.x * by, p.y + d.y * by, p.z + d.z * by }; };
+
+    const float size = sGlowSize * kBladeUnit, wide = size * 1.12f; // a touch wider at the hilt
+    const Vec3f sa = across(a, sGlowSize * 1.12f), sb = across(b, sGlowSize);
+    Vec3f oa = outward(a, sa), ob = outward(b, sb);
+    if (oa.x * dir > 0.0f) {
+        oa = { -oa.x, -oa.y, -oa.z };
+    }
+    if (ob.x * dir < 0.0f) {
+        ob = { -ob.x, -ob.y, -ob.z };
+    }
+
+    LoadTexTile(g, sTex["blob_" + color]);
+    const float h = sHiltGlow * kBladeUnit;
+    const Vec3f sh = Scaled(sa, h);
+    const Row hilt[] = { { shift(a, oa, h), sh, 0.0f }, { shift(a, oa, -h), sh, 1.0f } };
+    DrawRibbon(gfxCtx, g, sTex["blob_" + color], hilt, 2);
+
+    LoadTexTile(g, sTex["halo_" + color]);
+    const float inner = std::min(size, fabsf(end - start) * 0.5f);
+    const Row halo[] = { { shift(a, oa, wide), sa, 0.0f },
+                         { { start + dir * inner, 0, 0 }, sa, 1.0f },
+                         { { end - dir * inner, 0, 0 }, sb, 1.0f },
+                         { shift(b, ob, size), sb, 0.0f } };
+    DrawRibbon(gfxCtx, g, sTex["halo_" + color], halo, 4);
+
+    // The core's picture is thick at the hilt and narrows toward the tip.
+    LoadTexTile(g, sTex["core_" + color]);
+    const Row core[] = { { { start - dir * kBladeUnit, 0, 0 }, across(a, sCoreSize), 1.0f }, { b, across(b, sCoreSize), 0.0f } };
+    DrawRibbon(gfxCtx, g, sTex["core_" + color], core, 2);
 }
 
 // While a swing is under way the drawn blade is also what does the hitting.
@@ -2424,20 +2507,50 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
         Matrix_MultVec3f(&b, &wb);
         HitWithBlade(play, p, slot, wa, wb);
     }
+    // Camera position in the blade's own space (rotation and one even scale, so the transpose is most of the inverse).
     MtxF m;
     Matrix_Get(&m);
-    // Camera position in the blade's own space (rotation and uniform scale, so the transpose is enough).
-    const Vec3f d = { play->view.eye.x - (wa.x + wb.x) / 2, play->view.eye.y - (wa.y + wb.y) / 2,
-                      play->view.eye.z - (wa.z + wb.z) / 2 };
-    const Vec3f eye = { 0, m.xy * d.x + m.yy * d.y + m.zy * d.z, m.xz * d.x + m.yz * d.y + m.zz * d.z };
-    const float k = 1000.0f; // keep the vector well away from zero
-    const Vec3f e = { 0, eye.y * k, eye.z * k };
-    const float end = start + dir * length, pad = dir * 250.0f;
-    const float gx[] = { start - pad, start + pad, end - pad, end + pad }, gv[] = { 0, 0.5f, 0.5f, 1 };
-    const float lx[] = { start, end }, lv[] = { 0, 1 };
-    const std::string color = kColors[sColor];
-    DrawStrip(play->state.gfxCtx, g, sTex["glow_" + color], gx, gv, 4, 420.0f, e);
-    DrawStrip(play->state.gfxCtx, g, sTex["line_" + color], lx, lv, 2, 190.0f, e);
+    const float scale = std::max(1e-9f, m.xx * m.xx + m.yx * m.yx + m.zx * m.zx);
+    const Vec3f d = { play->view.eye.x - m.xw, play->view.eye.y - m.yw, play->view.eye.z - m.zw };
+    const Vec3f eye = { (m.xx * d.x + m.yx * d.y + m.zx * d.z) / scale, (m.xy * d.x + m.yy * d.y + m.zy * d.z) / scale,
+                        (m.xz * d.x + m.yz * d.y + m.zz * d.z) / scale };
+    DrawLight(play->state.gfxCtx, g, kColors[sColor], start, start + dir * length, eye);
+    sBladeEnds[slot][0] = start;
+    sBladeEnds[slot][1] = start + dir * (length + 3.0f * kBladeUnit);
+}
+
+Quat FromMatrix(const MtxF& m, float scale) {
+    const float xx = m.xx / scale, yy = m.yy / scale, zz = m.zz / scale, t = xx + yy + zz;
+    const float xy = m.xy / scale, yx = m.yx / scale, xz = m.xz / scale, zx = m.zx / scale, yz = m.yz / scale, zy = m.zy / scale;
+    Quat q;
+    if (t > 0.0f) {
+        const float s = sqrtf(t + 1.0f) * 2.0f;
+        q = { 0.25f * s, (zy - yz) / s, (xz - zx) / s, (yx - xy) / s };
+    } else if (xx > yy && xx > zz) {
+        const float s = sqrtf(1.0f + xx - yy - zz) * 2.0f;
+        q = { (zy - yz) / s, 0.25f * s, (xy + yx) / s, (xz + zx) / s };
+    } else if (yy > zz) {
+        const float s = sqrtf(1.0f + yy - xx - zz) * 2.0f;
+        q = { (xz - zx) / s, (xy + yx) / s, 0.25f * s, (yz + zy) / s };
+    } else {
+        const float s = sqrtf(1.0f + zz - xx - yy) * 2.0f;
+        q = { (yx - xy) / s, (xz + zx) / s, (yz + zy) / s, 0.25f * s };
+    }
+    return q;
+}
+
+// Where the blade was, part way back to the last tick.
+MtxF Back(const MtxF& now, const MtxF& was, float t) {
+    const float size = sqrtf(now.xx * now.xx + now.yx * now.yx + now.zx * now.zx);
+    const float old = sqrtf(was.xx * was.xx + was.yx * was.yx + was.zx * was.zx);
+    const Quat q = Blend(FromMatrix(now, size), FromMatrix(was, old), t, false);
+    MtxF m = {};
+    m.xx = (1 - 2 * (q.y * q.y + q.z * q.z)) * size, m.xy = 2 * (q.x * q.y - q.w * q.z) * size, m.xz = 2 * (q.x * q.z + q.w * q.y) * size;
+    m.yx = 2 * (q.x * q.y + q.w * q.z) * size, m.yy = (1 - 2 * (q.x * q.x + q.z * q.z)) * size, m.yz = 2 * (q.y * q.z - q.w * q.x) * size;
+    m.zx = 2 * (q.x * q.z - q.w * q.y) * size, m.zy = 2 * (q.y * q.z + q.w * q.x) * size, m.zz = (1 - 2 * (q.x * q.x + q.y * q.y)) * size;
+    m.xw = now.xw + (was.xw - now.xw) * t, m.yw = now.yw + (was.yw - now.yw) * t, m.zw = now.zw + (was.zw - now.zw) * t;
+    m.ww = 1.0f;
+    return m;
 }
 
 } // namespace
@@ -2539,15 +2652,21 @@ static void DrawFx(PlayState* play) {
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
-// Where a blow landed, from the game's own hit handling. True when a blade did it, so the usual flash and clang are left out.
-extern "C" s32 JediMode_HitSparks(const ColliderInfo* weapon, const Vec3f* at, s32 alive) {
+// True when this is a blade rather than a boot, a bomb or an arrow.
+extern "C" s32 JediMode_IsSaber(const ColliderInfo* weapon) {
     if (!sControl || gPlayState == nullptr || sAct == KICK) {
         return false;
     }
-    Player* p = GET_PLAYER(gPlayState);
-    if (weapon != &p->meleeWeaponQuads[0].info && weapon != &p->meleeWeaponQuads[1].info) {
+    const Player* p = GET_PLAYER(gPlayState);
+    return weapon == &p->meleeWeaponQuads[0].info || weapon == &p->meleeWeaponQuads[1].info;
+}
+
+// Where a blow landed, from the game's own hit handling. True when a blade did it, so the usual flash and clang are left out.
+extern "C" s32 JediMode_HitSparks(const ColliderInfo* weapon, const Vec3f* at, s32 alive) {
+    if (!JediMode_IsSaber(weapon)) {
         return false;
     }
+    const Player* p = GET_PLAYER(gPlayState);
     if (alive) {
         FleshFx(*at);
     } else {
@@ -2555,6 +2674,46 @@ extern "C" s32 JediMode_HitSparks(const ColliderInfo* weapon, const Vec3f* at, s
         PlaySound("cargoexplode");
     }
     return true;
+}
+
+// The blur a moving blade leaves for a twenty-fifth of a second, spread over where it has just been. Its front edge is tied
+// to the blade itself, so it stays attached at any frame rate.
+static void DrawTrail(PlayState* play, Gfx*& g, int hand, int slot) {
+    static const Color_RGBA8 kTint[] = { { 0, 64, 255, 255 },  { 0, 255, 0, 255 },  { 255, 0, 0, 255 },
+                                         { 255, 255, 0, 255 }, { 255, 64, 0, 255 }, { 220, 0, 255, 255 } };
+    constexpr int kEdges = 5;
+    MtxF now;
+    Matrix_Get(&now);
+    Vtx* vtx = (Vtx*)Graph_Alloc(play->state.gfxCtx, kEdges * 2 * sizeof(Vtx));
+    for (int i = 0; i < kEdges * 2; i++) {
+        vtx[i] = {};
+        vtx[i].v.ob[0] = (s16)sBladeEnds[slot][i & 1];
+        vtx[i].v.tc[0] = (s16)(63 * 32 * (i / 2) / (kEdges - 1));
+        vtx[i].v.tc[1] = (i & 1) ? 0 : 127 * 32;
+        vtx[i].v.cn[0] = vtx[i].v.cn[1] = vtx[i].v.cn[2] = vtx[i].v.cn[3] = 255;
+    }
+    gSPVertex(g++, (uintptr_t)vtx, 2, 0);
+    for (int i = 1; i < kEdges; i++) {
+        MtxF m = Back(now, sPast[hand].at, 0.8f * (float)i / (float)(kEdges - 1));
+        FrameInterpolation_RecordOpenChild(&sPast[hand], slot * 16 + i);
+        Matrix_Push();
+        Matrix_Put(&m);
+        gSPMatrix(g++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        Matrix_Pop();
+        FrameInterpolation_RecordCloseChild();
+        gSPVertex(g++, (uintptr_t)&vtx[i * 2], 2, i * 2);
+    }
+    gDPPipeSync(g++);
+    gDPSetCombineMode(g++, G_CC_MODULATEIA_PRIM, G_CC_PASS2);
+    for (int pass = 0; pass < 2; pass++) {
+        const Color_RGBA8 c = pass == 0 ? kTint[sColor] : Color_RGBA8{ 255, 255, 255, 255 };
+        LoadTexTile(g, sTex[pass == 0 ? "trail_glow" : "trail_core"]);
+        gDPSetPrimColor(g++, 0, 0, c.r, c.g, c.b, c.a);
+        for (int i = 0; i < kEdges - 1; i++) {
+            gSP2Triangles(g++, i * 2, i * 2 + 1, i * 2 + 2, 0, i * 2 + 1, i * 2 + 3, i * 2 + 2, 0);
+        }
+    }
+    gDPPipeSync(g++);
 }
 
 // Outside the namespace because OPEN_DISPS declares game functions where it is used.
@@ -2579,6 +2738,16 @@ static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, 
     if (h.blade2 != 0.0f) {
         DrawBlade(play, p, g, h.blade2, -1.0f, h.length * sExtend, 1);
     }
+    const u32 frame = play->gameplayFrames;
+    const bool moving = sControl && (sPhase != READY || sAct == ATTACK || (hand == 0 && sThrow != HELD));
+    if (moving && sPast[hand].frame + 1 == frame && sExtend >= 1.0f && sTex.count("trail_glow") && sTex.count("trail_core")) {
+        DrawTrail(play, g, hand, hand);
+        if (h.blade2 != 0.0f) {
+            DrawTrail(play, g, hand, 1);
+        }
+    }
+    Matrix_Get(&sPast[hand].at);
+    sPast[hand].frame = frame;
     gDPPipeSync(g++);
     POLY_XLU_DISP = g;
     Gfx_SetupDL_25Xlu(play->state.gfxCtx);
@@ -2592,7 +2761,7 @@ static void ClearHead(const char* hiltName) {
         return;
     }
     const Hilt& h = sHilts[hiltName];
-    const float radius = LINK_IS_ADULT ? 6.5f : 7.5f;
+    const float radius = (LINK_IS_ADULT ? 6.5f : 7.5f) + sHeadRoom;
     Vec3f zero = { 0, 0, 0 }, ahead = { 1000.0f, 0, 0 }, o, a;
     Matrix_MultVec3f(&zero, &o);
     Matrix_MultVec3f(&ahead, &a);
@@ -2982,6 +3151,7 @@ static void Register() {
         sControl = sCamValid = sFixed = false;
         sFx.clear();
         sMarks.clear();
+        sLight = nullptr; // the scene threw its lights away
         sContact[0] = sContact[1] = {};
         sThrow = HELD;
         sPhase = READY;

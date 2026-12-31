@@ -14,6 +14,8 @@ s32 JediMode_IsControlling(void);
 // The corner gauge and the crosshair, and how far the minimap moves up to make room.
 void JediMode_DrawHud(PlayState* play);
 s16 JediMode_MinimapLift(void);
+// True when this is one of the saber's blades. They cut through the brown boulders that otherwise need a bomb.
+s32 JediMode_IsSaber(const ColliderInfo* weapon);
 // Sparks where a blade landed. False when it was not a blade, and the game shows its usual hit.
 s32 JediMode_HitSparks(const ColliderInfo* weapon, const Vec3f* at, s32 alive);
 // Adds the saber's sounds to a block of the game's own, on the audio thread.
