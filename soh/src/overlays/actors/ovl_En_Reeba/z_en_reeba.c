@@ -6,6 +6,7 @@
  */
 
 #include "z_en_reeba.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
 #include "vt.h"
 #include "objects/object_reeba/object_reeba.h"
@@ -168,7 +169,7 @@ void EnReeba_Destroy(Actor* thisx, PlayState* play) {
 
 void EnReeba_SetupSurface(EnReeba* this, PlayState* play) {
     f32 frames = Animation_GetLastFrame(&object_reeba_Anim_0001E4);
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 playerSpeed;
 
     Animation_Change(&this->skelanime, &object_reeba_Anim_0001E4, 2.0f, 0.0f, frames, ANIMMODE_LOOP, -10.0f);
@@ -195,7 +196,7 @@ void EnReeba_SetupSurface(EnReeba* this, PlayState* play) {
 }
 
 void EnReeba_Surface(EnReeba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 playerLinearVel;
 
     SkelAnime_Update(&this->skelanime);
@@ -581,7 +582,7 @@ void EnReeba_CheckDamage(EnReeba* this, PlayState* play) {
 void EnReeba_Update(Actor* thisx, PlayState* play2) {
     PlayState* play = play2;
     EnReeba* this = (EnReeba*)thisx;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     EnReeba_CheckDamage(this, play);
     this->actionfunc(this, play);

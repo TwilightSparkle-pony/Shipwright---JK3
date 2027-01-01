@@ -5,6 +5,7 @@
  */
 
 #include "z_en_ge2.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "vt.h"
 #include "objects/object_gla/object_gla.h"
 #include "soh/Enhancements/randomizer/randomizer_entrance.h"
@@ -185,7 +186,7 @@ s32 Ge2_DetectPlayerInAction(PlayState* play, EnGe2* this) {
 
     visionScale = (!IS_DAY ? 0.75f : 1.5f);
 
-    if ((250.0f * visionScale) < this->actor.xzDistToPlayer) {
+    if (JediMode_MindAffected(&this->actor) || (250.0f * visionScale) < this->actor.xzDistToPlayer) {
         return 0;
     }
 
@@ -207,7 +208,7 @@ s32 Ge2_DetectPlayerInUpdate(PlayState* play, EnGe2* this, Vec3f* pos, s16 yRot,
 
     visionScale = (!IS_DAY ? 0.75f : 1.5f);
 
-    if ((250.0f * visionScale) < this->actor.xzDistToPlayer) {
+    if (JediMode_MindAffected(&this->actor) || (250.0f * visionScale) < this->actor.xzDistToPlayer) {
         return 0;
     }
 
@@ -324,6 +325,11 @@ void EnGe2_TurnPlayerSpotted(EnGe2* this, PlayState* play) {
 
     this->actor.speedXZ = 0.0f;
 
+    if (JediMode_MindAffected(&this->actor)) {
+        this->playerSpottedParam = 0;
+        EnGe2_ChangeAction(this, GE2_ACTION_ABOUTTURN);
+        return;
+    }
     if (this->stateFlags & GE2_STATE_TALKED) {
         this->stateFlags &= ~GE2_STATE_TALKED;
     } else {

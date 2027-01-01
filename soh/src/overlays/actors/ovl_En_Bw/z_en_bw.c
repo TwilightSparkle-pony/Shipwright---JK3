@@ -5,6 +5,7 @@
  */
 
 #include "z_en_bw.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "objects/object_bw/object_bw.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -198,8 +199,8 @@ void func_809CEA24(EnBw* this, PlayState* play) {
     s16 sp60;
     f32 sp5C;
     f32 sp58;
-    Player* player = GET_PLAYER(play);
-    Player* player2 = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
+    Player* player2 = JediMode_CombatPlayer(play);
 
     SkelAnime_Update(&this->skelAnime);
     this->unk_244 = this->unk_250 + 0.1f;
@@ -442,7 +443,7 @@ void func_809CF8F0(EnBw* this) {
 }
 
 void func_809CF984(EnBw* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 floorPolyType;
 
     Math_SmoothStepToF(&this->actor.speedXZ, 0.0f, 1.0f, 0.5f, 0.0f);
@@ -758,7 +759,15 @@ void EnBw_Update(Actor* thisx, PlayState* play2) {
 
     func_809D0584(this, play);
     if (thisx->colChkInfo.damageEffect != 6) {
-        this->actionFunc(this, play);
+        if (JediMode_MindAffected(&this->actor) && (this->unk_220 == 2 || this->unk_220 == 3)) {
+            if (this->unk_220 != 2) {
+                func_809CE9A8(this);
+            }
+            JediMode_MindWander(&this->actor, 0.8f);
+            SkelAnime_Update(&this->skelAnime);
+        } else {
+            this->actionFunc(this, play);
+        }
         if (this->unk_23C == 0) {
             this->unk_23A = (this->unk_23A + 4) & 0x7F;
         }

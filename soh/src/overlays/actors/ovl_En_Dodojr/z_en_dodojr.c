@@ -5,6 +5,7 @@
  */
 
 #include "z_en_dodojr.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 #include "objects/object_dodojr/object_dodojr.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -280,7 +281,7 @@ s32 EnDodojr_TryEatBomb(EnDodojr* this) {
 void EnDodojr_UpdateCrawl(EnDodojr* this, PlayState* play) {
     f32 angles[] = { 0.0f, 210.0f, 60.0f, 270.0f, 120.0f, 330.0f, 180.0f, 30.0f, 240.0f, 90.0f, 300.0f, 150.0f };
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Vec3f pos;
     s16 angleIndex;
 
@@ -392,7 +393,7 @@ void EnDodojr_UpdateCollider(EnDodojr* this, PlayState* play) {
 
 void EnDodojr_WaitUnderground(EnDodojr* this, PlayState* play) {
     f32 lastFrame = Animation_GetLastFrame(&object_dodojr_Anim_000860);
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 dist;
 
     if (!(this->actor.xzDistToPlayer >= 320.0f)) {
@@ -445,6 +446,10 @@ void EnDodojr_CrawlTowardsTarget(EnDodojr* this, PlayState* play) {
         return;
     }
 
+    if (JediMode_MindAffected(&this->actor)) {
+        JediMode_MindWander(&this->actor, 2.0f);
+        return;
+    }
     EnDodojr_UpdateCrawl(this, play);
 
     if (EnDodojr_IsPlayerWithinAttackRange(this) != 0) {

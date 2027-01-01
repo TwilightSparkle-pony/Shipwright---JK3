@@ -1851,7 +1851,9 @@ void BossGoma_UpdateHit(BossGoma* this, PlayState* play) {
 
                 this->invincibilityFrames = 10;
             } else if (this->actionFunc != BossGoma_FloorStunned && this->patienceTimer != 0 &&
-                       (acHitInfo->toucher.dmgFlags & 0x00000005)) {
+                       GameInteractor_Should(VB_GOHMA_STUN_FROM_EYE_HIT,
+                                             acHitInfo->toucher.dmgFlags & (DMG_DEKU_NUT | DMG_SLINGSHOT), this,
+                                             acHitInfo)) {
                 Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM2);
                 Audio_StopSfxById(NA_SE_EN_GOMA_CRY1);
                 this->invincibilityFrames = 10;

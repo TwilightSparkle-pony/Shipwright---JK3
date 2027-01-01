@@ -261,7 +261,7 @@ void BgDyYoseizo_ChooseType(BgDyYoseizo* this, PlayState* play) {
         }
     }
 
-    if (givingReward) {
+    if (GameInteractor_Should(VB_PLAY_GREAT_FAIRY_REWARD_CS, givingReward, this)) {
         if (gSaveContext.sceneLayer < 4) {
             if (play->sceneNum != SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC) {
                 switch (this->fountainType) {
@@ -714,7 +714,7 @@ void BgDyYoseizo_Give_Reward(BgDyYoseizo* this, PlayState* play) {
     }
 
     if ((play->sceneNum == SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC) && (play->csCtx.npcActions[0]->action >= 10) &&
-        (play->csCtx.npcActions[0]->action < 13)) {
+        (play->csCtx.npcActions[0]->action < 13) && GameInteractor_Should(VB_GIVE_GREAT_FAIRY_UPGRADE, true, this)) {
         actionIndex = play->csCtx.npcActions[0]->action - 10;
 
         switch (actionIndex) {
@@ -787,7 +787,8 @@ void BgDyYoseizo_Give_Reward(BgDyYoseizo* this, PlayState* play) {
         this->item = NULL;
     }
 
-    if ((play->sceneNum == SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC) && (play->csCtx.npcActions[0]->action == 18)) {
+    if ((play->sceneNum == SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC) && (play->csCtx.npcActions[0]->action == 18) &&
+        GameInteractor_Should(VB_USE_DOUBLE_DEFENSE, true, (s32)gSaveContext.ship.quest.id)) {
         this->giveDefenseHearts = true;
     }
 

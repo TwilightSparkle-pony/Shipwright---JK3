@@ -5,6 +5,7 @@
  */
 
 #include "z_en_karebaba.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_dekubaba/object_dekubaba.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "overlays/effects/ovl_Effect_Ss_Hahen/z_eff_ss_hahen.h"
@@ -253,7 +254,7 @@ void EnKarebaba_Awaken(EnKarebaba* this, PlayState* play) {
 }
 
 void EnKarebaba_Upright(EnKarebaba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     SkelAnime_Update(&this->skelAnime);
 

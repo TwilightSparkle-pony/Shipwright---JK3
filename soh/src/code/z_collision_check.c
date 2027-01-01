@@ -1750,6 +1750,7 @@ s32 CollisionCheck_SetATvsAC(PlayState* play, Collider* at, ColliderInfo* atInfo
     }
     ac->acFlags |= AC_HIT;
     ac->ac = at->actor;
+    JediMode_CombatHit(at, ac);
     acInfo->acHit = at;
     acInfo->acHitInfo = atInfo;
     acInfo->bumperFlags |= BUMP_HIT;
@@ -2626,12 +2627,22 @@ static ColChkVsFunc sACVsFuncs[4][4] = {
  */
 void CollisionCheck_AC(PlayState* play, CollisionCheckContext* colChkCtx, Collider* colAT) {
     Collider** col;
+    Actor* only = NULL;
+
+    Collider* weapon = colAT;
+    colAT = JediMode_CombatAttack(weapon, &only);
+    if (colAT == NULL) {
+        return;
+    }
 
     for (col = colChkCtx->colAC; col < colChkCtx->colAC + colChkCtx->colACCount; col++) {
         Collider* colAC = *col;
 
         if (colAC != NULL && colAC->acFlags & AC_ON) {
             if (colAC->actor != NULL && colAC->actor->update == NULL) {
+                continue;
+            }
+            if (only != NULL && colAC->actor != only) {
                 continue;
             }
             if ((colAC->acFlags & colAT->atFlags & AC_TYPE_ALL) && (colAT != colAC)) {
@@ -2641,6 +2652,9 @@ void CollisionCheck_AC(PlayState* play, CollisionCheckContext* colChkCtx, Collid
                 sACVsFuncs[colAT->shape][colAC->shape](play, colChkCtx, colAT, colAC);
             }
         }
+    }
+    if (only != NULL) {
+        JediMode_CombatResult(weapon, colAT, only);
     }
 }
 

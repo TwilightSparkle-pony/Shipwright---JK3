@@ -1706,7 +1706,9 @@ void func_8090120C(BossGanon2* this, PlayState* play) {
             temp_f12 = this->unk_1B8.z - player->actor.world.pos.z;
             temp_a0_2 = Math_Atan2S(temp_f12, temp_f14) - player->actor.shape.rot.y;
             if ((ABS(temp_a0_2) < 0x2000) && (sqrtf(SQ(temp_f14) + SQ(temp_f12)) < 70.0f) &&
-                (player->meleeWeaponState != 0) && (player->heldItemAction == PLAYER_IA_SWORD_MASTER)) {
+                GameInteractor_Should(
+                    VB_GANON_TAKE_FINAL_BLOW,
+                    (player->meleeWeaponState != 0) && (player->heldItemAction == PLAYER_IA_SWORD_MASTER), this)) {
                 func_80064520(play, &play->csCtx);
                 GameInteractor_ExecuteOnBossDefeat(&this->actor);
                 if (GameInteractor_Should(VB_SLAY_GANON, true)) {
@@ -1952,6 +1954,11 @@ void func_80902348(BossGanon2* this, PlayState* play) {
     }
 }
 
+static s32 BossGanon2_HitWithMasterSword(BossGanon2* this, ColliderInfo* acHitInfo) {
+    return GameInteractor_Should(VB_GANON_HIT_WITH_MASTER_SWORD, acHitInfo->toucher.dmgFlags & 0x9000200, this,
+                                 acHitInfo);
+}
+
 void BossGanon2_CollisionCheck(BossGanon2* this, PlayState* play) {
     s8 temp_v0_4;
     ColliderInfo* acHitInfo;
@@ -1976,7 +1983,7 @@ void BossGanon2_CollisionCheck(BossGanon2* this, PlayState* play) {
                     Audio_PlayActorSound2(&this->actor, NA_SE_EN_FANTOM_HIT_THUNDER);
                     Audio_PlayActorSound2(&this->actor, NA_SE_EN_MGANON_DAMAGE);
                     Audio_StopSfxById(NA_SE_EN_MGANON_UNARI);
-                } else if ((this->actionFunc == func_80900890) && (acHitInfo->toucher.dmgFlags & 0x9000200)) {
+                } else if ((this->actionFunc == func_80900890) && BossGanon2_HitWithMasterSword(this, acHitInfo)) {
                     this->unk_316 = 60;
                     this->unk_342 = 5;
                     Audio_PlayActorSound2(&this->actor, NA_SE_EN_MGANON_DAMAGE);
@@ -2008,7 +2015,7 @@ void BossGanon2_CollisionCheck(BossGanon2* this, PlayState* play) {
             Audio_PlayActorSound2(&this->actor, NA_SE_EN_MGANON_DAMAGE);
             Audio_StopSfxById(NA_SE_EN_MGANON_UNARI);
             phi_v1_2 = 1;
-            if (acHitInfo->toucher.dmgFlags & 0x9000200) {
+            if (BossGanon2_HitWithMasterSword(this, acHitInfo)) {
                 if (acHitInfo->toucher.dmgFlags & 0x8000000) {
                     phi_v1_2 = 4;
                 } else {

@@ -1582,7 +1582,7 @@ void Cutscene_Command_Textbox(PlayState* play, CutsceneContext* csCtx, CsCmdText
 
     if ((cmd->startFrame < csCtx->frames) && (csCtx->frames <= cmd->endFrame)) {
         if (cmd->type != 2) {
-            if (D_8011E1C0 != cmd->base) {
+            if (D_8011E1C0 != cmd->base && GameInteractor_Should(VB_SHOW_CUTSCENE_TEXTBOX, true, (s32)cmd->base)) {
                 D_8011E1C0 = cmd->base;
                 if ((cmd->type == 3) && CHECK_QUEST_ITEM(QUEST_ZORA_SAPPHIRE)) {
                     Message_StartTextbox(play, cmd->textId1, NULL);

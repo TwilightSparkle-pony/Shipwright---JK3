@@ -1229,7 +1229,9 @@ void BossGanon_SetupTowerCutscene(BossGanon* this, PlayState* play) {
         this->csTimer = 0;
         this->csState = 100;
         this->unk_198 = 1;
-        gSaveContext.magic = gSaveContext.magicCapacity;
+        if (GameInteractor_Should(VB_FILL_MAGIC_METER, true)) {
+            gSaveContext.magic = gSaveContext.magicCapacity;
+        }
         gSaveContext.health = gSaveContext.healthCapacity;
     } else {
         this->actionFunc = BossGanon_SetupTowerCutscene;

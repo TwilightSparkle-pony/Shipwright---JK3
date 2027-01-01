@@ -5,6 +5,7 @@
  */
 
 #include "z_en_po_desert.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_po_field/object_po_field.h"
 
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_REACT_TO_LENS | ACTOR_FLAG_IGNORE_QUAKE)
@@ -132,7 +133,7 @@ void EnPoDesert_UpdateSpeedModifier(EnPoDesert* this) {
 
 void EnPoDesert_WaitForPlayer(EnPoDesert* this, PlayState* play) {
     Actor_PlaySfx_Flagged(&this->actor, NA_SE_EN_PO_FLY - SFX_FLAG);
-    if (this->actor.xzDistToPlayer < 200.0f && (this->currentPathPoint != 2 || play->actorCtx.lensActive)) {
+    if (this->actor.xzDistToPlayer < 200.0f && (this->currentPathPoint != 2 || JediMode_HasLensVision(play))) {
         if (this->currentPathPoint == 2) {
             if (Play_InCsMode(play)) {
                 this->actor.shape.rot.y += 0x800;
@@ -197,7 +198,7 @@ void EnPoDesert_Update(Actor* thisx, PlayState* play) {
     Actor_SetFocus(&this->actor, 42.0f);
     Collider_UpdateCylinder(&this->actor, &this->collider);
     CollisionCheck_SetOC(play, &play->colChkCtx, &this->collider.base);
-    if (play->actorCtx.lensActive) {
+    if (JediMode_HasLensVision(play)) {
         this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_REACT_TO_LENS;
         this->actor.shape.shadowDraw = ActorShadow_DrawCircle;
     } else {

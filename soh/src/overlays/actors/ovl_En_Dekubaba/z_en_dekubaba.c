@@ -1,4 +1,5 @@
 #include "z_en_dekubaba.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_dekubaba/object_dekubaba.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "overlays/effects/ovl_Effect_Ss_Hahen/z_eff_ss_hahen.h"
@@ -485,7 +486,7 @@ void EnDekubaba_Wait(EnDekubaba* this, PlayState* play) {
 }
 
 void EnDekubaba_Grow(EnDekubaba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 headDistHorizontal;
     f32 headDistVertical;
     f32 headShiftX;
@@ -625,7 +626,7 @@ void EnDekubaba_UpdateHeadPosition(EnDekubaba* this) {
 }
 
 void EnDekubaba_DecideLunge(EnDekubaba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     SkelAnime_Update(&this->skelAnime);
     if (Animation_OnFrame(&this->skelAnime, 0.0f) || Animation_OnFrame(&this->skelAnime, 12.0f)) {
@@ -730,7 +731,7 @@ void EnDekubaba_Lunge(EnDekubaba* this, PlayState* play) {
 }
 
 void EnDekubaba_PrepareLunge(EnDekubaba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     if (this->timer != 0) {
         this->timer--;

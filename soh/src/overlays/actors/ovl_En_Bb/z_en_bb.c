@@ -5,6 +5,7 @@
  */
 
 #include "z_en_bb.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "objects/object_Bb/object_Bb.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -776,7 +777,7 @@ void EnBb_SetupRed(PlayState* play, EnBb* this) {
 }
 
 void EnBb_Red(EnBb* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 floorType;
     s16 yawDiff;
 
@@ -982,7 +983,7 @@ void EnBb_SetupGreen(EnBb* this) {
 }
 
 void EnBb_Green(EnBb* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Vec3f bobOffset = { 0.0f, 0.0f, 0.0f };
     Vec3f nextPos = player->actor.world.pos;
 

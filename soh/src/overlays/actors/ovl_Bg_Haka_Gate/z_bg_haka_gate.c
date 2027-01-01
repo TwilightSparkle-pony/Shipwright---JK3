@@ -5,6 +5,7 @@
  */
 
 #include "z_bg_haka_gate.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "objects/object_haka_objects/object_haka_objects.h"
 
@@ -293,7 +294,7 @@ void BgHakaGate_FalseSkull(BgHakaGate* this, PlayState* play) {
     if (Flags_GetSwitch(play, this->switchFlag)) {
         Math_StepToS(&this->vFlameScale, 350, 20);
     }
-    if (play->actorCtx.lensActive) {
+    if (JediMode_HasLensVision(play)) {
         this->dyna.actor.flags |= ACTOR_FLAG_REACT_TO_LENS;
     } else {
         this->dyna.actor.flags &= ~ACTOR_FLAG_REACT_TO_LENS;

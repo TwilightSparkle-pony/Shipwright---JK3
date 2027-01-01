@@ -491,6 +491,10 @@ void Cosmetics_MaybeSetTextColor(MessageContext* msgCtx, u16 colorParameter) {
 #pragma endregion
 
 void Message_SetTextColor(MessageContext* msgCtx, u16 colorParameter) {
+    if (!GameInteractor_Should(VB_SET_TEXT_COLOR, true, msgCtx, (s32)colorParameter)) {
+        return;
+    }
+
     switch (colorParameter) {
         case MSGCOL_RED:
             if (msgCtx->textBoxType == TEXTBOX_TYPE_WOODEN) {

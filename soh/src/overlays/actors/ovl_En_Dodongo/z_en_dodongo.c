@@ -1,4 +1,5 @@
 #include "z_en_dodongo.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 #include "overlays/actors/ovl_En_Bombf/z_en_bombf.h"
 #include "objects/object_dodongo/object_dodongo.h"
@@ -527,7 +528,7 @@ void EnDodongo_SwallowBomb(EnDodongo* this, PlayState* play) {
 void EnDodongo_Walk(EnDodongo* this, PlayState* play) {
     s32 pad;
     f32 playbackSpeed;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 yawDiff = (s16)(this->actor.yawTowardsPlayer - this->actor.shape.rot.y);
 
     yawDiff = ABS(yawDiff);
@@ -648,7 +649,7 @@ void EnDodongo_SweepTail(EnDodongo* this, PlayState* play) {
         Actor_SpawnFloorDustRing(play, &this->actor, &tailPos, 5.0f, 2, 2.0f, 100, 15, false);
 
         if (this->colliderBody.base.atFlags & AT_HIT) {
-            Player* player = GET_PLAYER(play);
+            Player* player = JediMode_CombatPlayer(play);
 
             if (this->colliderBody.base.at == &player->actor) {
                 Audio_PlayActorSound2(&player->actor, NA_SE_PL_BODY_HIT);
@@ -769,7 +770,17 @@ void EnDodongo_Update(Actor* thisx, PlayState* play) {
 
     EnDodongo_CollisionCheck(this, play);
     if (this->actor.colChkInfo.damageEffect != 0xE) {
-        this->actionFunc(this, play);
+        if (JediMode_MindAffected(&this->actor) && (this->actionState != DODONGO_SWALLOW_BOMB && this->actionState != DODONGO_DEATH &&
+            this->actionState != DODONGO_STUNNED)) {
+            if (this->actionState != DODONGO_WALK) {
+                EnDodongo_SetupWalk(this);
+            }
+            this->skelAnime.playSpeed = 1.0f;
+            JediMode_MindWander(&this->actor, 1.5f);
+            SkelAnime_Update(&this->skelAnime);
+        } else {
+            this->actionFunc(this, play);
+        }
         Actor_MoveXZGravity(&this->actor);
         Actor_UpdateBgCheckInfo(play, &this->actor, 75.0f, 60.0f, 70.0f, 0x1D);
         if (this->actor.bgCheckFlags & BGCHECKFLAG_GROUND_TOUCH) {

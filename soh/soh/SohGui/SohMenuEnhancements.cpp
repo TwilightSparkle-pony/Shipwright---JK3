@@ -1839,6 +1839,15 @@ void SohMenu::AddMenuEnhancements() {
         .CVar(CVAR_ENHANCEMENT("JediMode.CameraDistance"))
         .Options(FloatSliderOptions().Min(0.5f).Max(3.0f).DefaultValue(1.25f).Format("%.2fx").Tooltip(
             "How far the camera follows behind Link while the saber is out. 1.00x is Jedi Academy's own distance."));
+    AddWidget(path, "Override Force Energy for testing", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("JediMode.OverrideEnergy"))
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Use the test level below. Turn this off to use the Great Fairy upgrades earned on this save."));
+    AddWidget(path, "Force Energy Test Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.EnergyLevel"))
+        .Options(IntSliderOptions().Min(0).Max(4).DefaultValue(0).Format("%d").Tooltip(
+            "Only applies with the testing override on. Level 0 gives 100 Force. Each level adds 25, up to 200. Your "
+            "save keeps its earned upgrades."));
     AddWidget(path, "Force Jump Level: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar(CVAR_ENHANCEMENT("JediMode.JumpLevel"))
         .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
@@ -1858,11 +1867,33 @@ void SohMenu::AddMenuEnhancements() {
     AddWidget(path, "Force Sense Level: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar(CVAR_ENHANCEMENT("JediMode.SenseLevel"))
         .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
-            "How long and far Link senses through walls. 1 shows living and hidden things, 2 adds items, 3 adds enemies' health. 0 takes the power away."));
+            "1 shows living and hidden things for 20 Force plus 2 per second. 2 adds items for 10 plus 2 per second. "
+            "3 adds enemies' health for 10 plus 1 per second. 0 disables Sense."));
     AddWidget(path, "Force Lightning Level: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar(CVAR_ENHANCEMENT("JediMode.LightningLevel"))
         .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
             "1 is a single burst, 2 keeps going while the key is held, 3 hits everything in front of Link. 0 takes the power away."));
+    AddWidget(path, "Force Rage Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.RageLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "Select with Q/R and press F to trade health for damage resistance and stronger saber hits. Levels 1 and 2 "
+            "add 1 damage per hit, "
+            "level 3 adds 2. Level 1 holds Link still, 2 lets him move, 3 activates instantly. Link tires afterward. 0 "
+            "disables Rage."));
+    AddWidget(path, "Force Grip Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.GripLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "Select with Q/R. Tap F at level 1 to pin a foe for five seconds. Hold F at level 2 to lift, "
+            "or level 3 to carry and fling. Both deal half damage after 1 second and about every 1.5 seconds "
+            "thereafter. "
+            "Requires 26 Force to start and spends 20 on capture. 0 disables Grip."));
+    AddWidget(path, "Force Mind Trick Level: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("JediMode.MindTrickLevel"))
+        .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(
+            "Aim and press F. Confusion costs 20 Force and lasts 10, 15 or 30 seconds. Level 3 can recruit one ally "
+            "for 50 Force instead. Black and white Iron Knuckles require level 2 and never join you. "
+            "Dead Hand requires level 3 and recovers after 5 seconds. "
+            "0 disables Mind Trick."));
     AddWidget(path, "Force Heal Level: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar(CVAR_ENHANCEMENT("JediMode.HealLevel"))
         .Options(IntSliderOptions().Min(0).Max(3).DefaultValue(3).Format("%d").Tooltip(

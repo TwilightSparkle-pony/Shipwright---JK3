@@ -2695,7 +2695,9 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
                         actor->colorFilterTimer--;
                     }
                     if (GameInteractor_ShouldActorUpdate(actor)) {
-                        actor->update(actor, play);
+                        if (!JediMode_UpdateDuel(play, actor)) {
+                            actor->update(actor, play);
+                        }
                         GameInteractor_ExecuteOnActorUpdate(actor);
                     }
                     func_8003F8EC(play, &play->colCtx.dyna, actor);
@@ -3046,6 +3048,7 @@ s32 Ship_CalcShouldDrawAndUpdate(PlayState* play, Actor* actor, Vec3f* projected
 // #endregion
 
 void Actor_DrawAll(PlayState* play, ActorContext* actorCtx) {
+    const s32 sensing = JediMode_SenseActive();
     s32 invisibleActorCounter;
     Actor* invisibleActors[INVISIBLE_ACTOR_MAX];
     ActorListEntry* actorListEntry;
@@ -3111,7 +3114,7 @@ void Actor_DrawAll(PlayState* play, ActorContext* actorCtx) {
                      shipShouldDraw)) {
                     // #endregion
                     if ((actor->flags & ACTOR_FLAG_REACT_TO_LENS) &&
-                        ((play->roomCtx.curRoom.lensMode == LENS_MODE_HIDE_ACTORS) || play->actorCtx.lensActive ||
+                        ((play->roomCtx.curRoom.lensMode == LENS_MODE_HIDE_ACTORS) || sensing || play->actorCtx.lensActive ||
                          (actor->room != play->roomCtx.curRoom.num))) {
                         assert(invisibleActorCounter < INVISIBLE_ACTOR_MAX);
                         invisibleActors[invisibleActorCounter] = actor;
@@ -3138,8 +3141,16 @@ void Actor_DrawAll(PlayState* play, ActorContext* actorCtx) {
     }
 
     if ((HREG(64) != 1) || (HREG(72) != 0)) {
+        // Sense covers the whole screen. Only draw what appears inside the Lens.
+        if (sensing && play->roomCtx.curRoom.lensMode == LENS_MODE_HIDE_ACTORS) {
+            for (s32 n = 0; n < invisibleActorCounter; ++n) {
+                Actor_Draw(play, invisibleActors[n]);
+            }
+        }
         if (play->actorCtx.lensActive) {
-            Actor_DrawLensActors(play, invisibleActorCounter, invisibleActors);
+            if (!sensing) {
+                Actor_DrawLensActors(play, invisibleActorCounter, invisibleActors);
+            }
             if ((play->csCtx.state != CS_STATE_IDLE) || Player_InCsMode(play)) {
                 Actor_DisableLens(play);
             }
@@ -3414,6 +3425,7 @@ Actor* Actor_Spawn(ActorContext* actorCtx, PlayState* play, s16 actorId, f32 pos
     gSegments[6] = temp;
 
     GameInteractor_ExecuteOnActorSpawn(actor);
+    JediMode_CombatSpawn(actor);
 
     return actor;
 }
@@ -4067,7 +4079,7 @@ s16 Actor_TestFloorInDirection(Actor* actor, PlayState* play, f32 distance, s16 
  * Returns true if the player is targeting the provided actor
  */
 s32 Actor_IsTargeted(PlayState* play, Actor* actor) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_Rival(actor) ? JediMode_CombatPlayer(play) : GET_PLAYER(play);
 
     if ((player->stateFlags1 & PLAYER_STATE1_HOSTILE_LOCK_ON) && actor->isTargeted) {
         return true;
@@ -4080,7 +4092,7 @@ s32 Actor_IsTargeted(PlayState* play, Actor* actor) {
  * Returns true if the player is targeting an actor other than the provided actor
  */
 s32 Actor_OtherIsTargeted(PlayState* play, Actor* actor) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_Rival(actor) ? JediMode_CombatPlayer(play) : GET_PLAYER(play);
 
     if ((player->stateFlags1 & PLAYER_STATE1_HOSTILE_LOCK_ON) && !actor->isTargeted) {
         return true;
@@ -4718,7 +4730,7 @@ Actor* Actor_FindNearby(PlayState* play, Actor* refActor, s16 actorId, u8 actorC
 }
 
 s32 func_800354B4(PlayState* play, Actor* actor, f32 range, s16 arg3, s16 arg4, s16 arg5) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_Rival(actor) ? JediMode_CombatPlayer(play) : GET_PLAYER(play);
     s16 var1;
     s16 var2;
 

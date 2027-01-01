@@ -5,6 +5,7 @@
  */
 
 #include "z_en_test.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_sk2/object_sk2.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -360,7 +361,7 @@ void EnTest_ChooseRandomAction(EnTest* this, PlayState* play) {
 
 void EnTest_ChooseAction(EnTest* this, PlayState* play) {
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 yawDiff = player->actor.shape.rot.y - this->actor.shape.rot.y;
 
     yawDiff = ABS(yawDiff);
@@ -485,7 +486,7 @@ void EnTest_SetupIdle(EnTest* this) {
 }
 
 void EnTest_Idle(EnTest* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 yawDiff;
 
     SkelAnime_Update(&this->skelAnime);
@@ -572,7 +573,7 @@ void EnTest_WalkAndBlock(EnTest* this, PlayState* play) {
     s32 prevFrame;
     s32 temp_f16;
     f32 playSpeed;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 absPlaySpeed;
     s16 yawDiff;
 
@@ -794,7 +795,7 @@ void func_80860F84(EnTest* this, PlayState* play) {
     s32 prevFrame;
     s32 temp_f16;
     s16 yawDiff;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 checkDist = 0.0f;
     s16 newYaw;
     s32 absPlaySpeed;
@@ -940,7 +941,7 @@ void EnTest_SetupSlashDownEnd(EnTest* this) {
 }
 
 void EnTest_SlashDownEnd(EnTest* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 yawDiff;
 
     if (SkelAnime_Update(&this->skelAnime)) {
@@ -1217,7 +1218,7 @@ void func_80862154(EnTest* this) {
 }
 
 void func_808621D4(EnTest* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     Math_SmoothStepToF(&this->actor.speedXZ, 0.0f, 1.0f, 0.1f, 0.0f);
 
@@ -1261,7 +1262,7 @@ void func_80862398(EnTest* this) {
 }
 
 void func_80862418(EnTest* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     Math_SmoothStepToF(&this->actor.speedXZ, 0.0f, 1.0f, 0.1f, 0.0f);
 
@@ -1315,7 +1316,7 @@ void EnTest_SetupStunned(EnTest* this) {
 }
 
 void EnTest_Stunned(EnTest* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     Math_SmoothStepToF(&this->actor.speedXZ, 0.0f, 1.0f, 1.0f, 0.0f);
 
@@ -1363,7 +1364,7 @@ void func_808627C4(EnTest* this, PlayState* play) {
 // a variation of sidestep
 void func_808628C8(EnTest* this, PlayState* play) {
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 pad1;
     s32 prevFrame;
     s32 temp_f16;
@@ -1653,7 +1654,7 @@ void EnTest_UpdateHeadRot(EnTest* this, PlayState* play) {
 }
 
 void EnTest_UpdateDamage(EnTest* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     if (this->shieldCollider.base.acFlags & AC_BOUNCED) {
         this->shieldCollider.base.acFlags &= ~AC_BOUNCED;
@@ -1811,7 +1812,7 @@ void EnTest_Update(Actor* thisx, PlayState* play) {
     }
 
     if (this->actor.params == STALFOS_TYPE_INVISIBLE) {
-        if (play->actorCtx.lensActive) {
+        if (JediMode_HasLensVision(play)) {
             this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_REACT_TO_LENS;
             this->actor.shape.shadowDraw = ActorShadow_DrawFeet;
         } else {
@@ -1884,7 +1885,7 @@ void EnTest_PostLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3s* rot
         Matrix_MultVec3f(&D_80864670, &sp64);
 
         if ((this->meleeWeaponState >= 1) &&
-            ((this->actor.params != STALFOS_TYPE_INVISIBLE) || play->actorCtx.lensActive)) {
+            ((this->actor.params != STALFOS_TYPE_INVISIBLE) || JediMode_HasLensVision(play))) {
             EffectBlure_AddVertex(Effect_GetByIndex(this->effectIndex), &sp70, &sp64);
         } else if (this->meleeWeaponState >= 0) {
             EffectBlure_AddSpace(Effect_GetByIndex(this->effectIndex));

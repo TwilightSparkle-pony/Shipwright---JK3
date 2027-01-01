@@ -389,6 +389,17 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // true
+    // ```
+    // #### `args`
+    // - `PlayState*`
+    // - `s32` (amount)
+    // - `s32` (change type)
+    // - `s32*` (return value when handled)
+    VB_CHANGE_MAGIC,
+
+    // #### `result`
+    // ```c
     // gSaveContext.rupees < 200
     // ```
     // #### `args`
@@ -442,6 +453,14 @@ typedef enum {
     // #### `args`
     // - `*EnHorse`
     VB_CONSUME_EPONA_BOOST,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // #### `args`
+    // - None
+    VB_CONSUME_LENS_MAGIC,
 
     // #### `result`
     // ```c
@@ -824,6 +843,14 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // true
+    // ```
+    // #### `args`
+    // - None
+    VB_FILL_MAGIC_METER,
+
+    // #### `result`
+    // ```c
     // this->actor.xzDistToPlayer < (KREG(59) + 50.0f)
     // ```
     // Whether a hooked fish is reeled in close enough to be caught.
@@ -1018,6 +1045,23 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // acHitInfo->toucher.dmgFlags & 0x9000200
+    // ```
+    // #### `args`
+    // - `BossGanon2*`
+    // - `ColliderInfo*`
+    VB_GANON_HIT_WITH_MASTER_SWORD,
+
+    // #### `result`
+    // ```c
+    // (player->meleeWeaponState != 0) && (player->heldItemAction == PLAYER_IA_SWORD_MASTER)
+    // ```
+    // #### `args`
+    // - `BossGanon2*`
+    VB_GANON_TAKE_FINAL_BLOW,
+
+    // #### `result`
+    // ```c
     // (this->invisible && !Flags_GetSwitch(play, this->actor.home.rot.z)) || this->actor.xzDistToPlayer > 300.0f
     // ```
     // #### `args`
@@ -1068,6 +1112,14 @@ typedef enum {
     // #### `args`
     // - `*EnJs`
     VB_GIVE_BOMBCHUS_FROM_CARPET_SALESMAN,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // #### `args`
+    // - `BgDyYoseizo*`
+    VB_GIVE_GREAT_FAIRY_UPGRADE,
 
     // #### `result`
     // ```c
@@ -1495,6 +1547,15 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // acHitInfo->toucher.dmgFlags & (DMG_DEKU_NUT | DMG_SLINGSHOT)
+    // ```
+    // #### `args`
+    // - `BossGoma*`
+    // - `ColliderInfo*`
+    VB_GOHMA_STUN_FROM_EYE_HIT,
+
+    // #### `result`
+    // ```c
     // true
     // ```
     // #### `args`
@@ -1596,6 +1657,22 @@ typedef enum {
     // #### `args`
     // - `*f32` (scale)
     VB_GUAY_ALIVE_MOVE_HEIGHT_OFFSET,
+
+    // #### `result`
+    // ```c
+    // gSaveContext.magic != 0
+    // ```
+    // #### `args`
+    // - None
+    VB_HAVE_MAGIC_FOR_LENS,
+
+    // #### `result`
+    // ```c
+    // gSaveContext.isMagicAcquired != 0
+    // ```
+    // #### `args`
+    // - None
+    VB_HAVE_MAGIC_UPGRADE,
 
     // #### `result`
     // ```c
@@ -2297,6 +2374,14 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // givingReward
+    // ```
+    // #### `args`
+    // - `BgDyYoseizo*`
+    VB_PLAY_GREAT_FAIRY_REWARD_CS,
+
+    // #### `result`
+    // ```c
     // true
     // ```
     // #### `args`
@@ -2903,6 +2988,15 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // true
+    // ```
+    // #### `args`
+    // - `MessageContext*` (message being drawn)
+    // - `s32` (text color index)
+    VB_SET_TEXT_COLOR,
+
+    // #### `result`
+    // ```c
     // SurfaceType_GetFloorEffect(&play->colCtx, poly, bgId) == FLOOR_EFFECT_2
     // ```
     // #### `args`
@@ -2997,6 +3091,14 @@ typedef enum {
     // - `*s8 iter2`
     // - `s8 sp3C[4]`
     VB_SHOULD_QUICKSPIN,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // #### `args`
+    // - `s32` (base text ID)
+    VB_SHOW_CUTSCENE_TEXTBOX,
 
     // #### `result`
     // ```c
@@ -3415,6 +3517,14 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // true
+    // ```
+    // #### `args`
+    // - `int32_t` (quest ID of a file with Double Defense)
+    VB_USE_DOUBLE_DEFENSE,
+
+    // #### `result`
+    // ```c
     // INV_CONTENT(ITEM_ODD_MUSHROOM) == ITEM_EYEDROPS
     // ```
     // #### `args`
@@ -3428,6 +3538,14 @@ typedef enum {
     // #### `args`
     // - `*Player`
     VB_USE_HELD_ITEM_AFTER_CHANGE,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // #### `args`
+    // - None
+    VB_USE_MAGIC_METER,
 
     // #### `result`
     // ```c

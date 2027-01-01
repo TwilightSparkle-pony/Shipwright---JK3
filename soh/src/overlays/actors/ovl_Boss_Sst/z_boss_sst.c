@@ -5,6 +5,7 @@
  */
 
 #include "z_boss_sst.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "textures/boss_title_cards/object_sst.h"
 #include "objects/object_sst/object_sst.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
@@ -2669,7 +2670,7 @@ void BossSst_UpdateHead(Actor* thisx, PlayState* play) {
     BossSst_HeadCollisionCheck(this, play);
     this->actionFunc(this, play);
     if (this->vVanish) {
-        if (!play->actorCtx.lensActive || (thisx->colorFilterTimer != 0)) {
+        if (!JediMode_HasLensVision(play) || (thisx->colorFilterTimer != 0)) {
             this->actor.flags &= ~ACTOR_FLAG_REACT_TO_LENS;
         } else {
             this->actor.flags |= ACTOR_FLAG_REACT_TO_LENS;

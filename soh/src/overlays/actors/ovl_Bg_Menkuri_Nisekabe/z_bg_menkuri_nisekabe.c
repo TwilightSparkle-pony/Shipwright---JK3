@@ -5,6 +5,7 @@
  */
 
 #include "z_bg_menkuri_nisekabe.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_menkuri_objects/object_menkuri_objects.h"
 
 #define FLAGS 0
@@ -41,7 +42,7 @@ void BgMenkuriNisekabe_Destroy(Actor* thisx, PlayState* play) {
 void BgMenkuriNisekabe_Update(Actor* thisx, PlayState* play) {
     BgMenkuriNisekabe* this = (BgMenkuriNisekabe*)thisx;
 
-    if (play->actorCtx.lensActive) {
+    if (JediMode_HasLensVision(play)) {
         this->actor.flags |= ACTOR_FLAG_REACT_TO_LENS;
     } else {
         this->actor.flags &= ~ACTOR_FLAG_REACT_TO_LENS;

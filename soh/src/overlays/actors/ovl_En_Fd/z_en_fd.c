@@ -5,6 +5,7 @@
  */
 
 #include "z_en_fd.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "objects/object_fw/object_fw.h"
 #include "soh/frame_interpolation.h"
@@ -310,6 +311,9 @@ s32 EnFd_ColliderCheck(EnFd* this, PlayState* play) {
             return false;
         }
         this->attackTimer = 30;
+        if (this->collider.base.at != &player->actor) {
+            return false;
+        }
         Audio_PlayActorSound2(&player->actor, NA_SE_PL_BODY_HIT);
         Actor_SetPlayerKnockbackLargeNoDamage(play, &this->actor, this->actor.speedXZ + 2.0f,
                                               this->actor.yawTowardsPlayer, 6.0f);
@@ -385,7 +389,7 @@ Actor* EnFd_FindPotentialTheat(EnFd* this, PlayState* play) {
         return NULL;
     }
 
-    player = GET_PLAYER(play);
+    player = JediMode_CombatPlayer(play);
     if (!EnFd_CanSeeActor(this, &player->actor, play)) {
         return NULL;
     }

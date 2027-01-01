@@ -9,6 +9,14 @@ void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex);
 s32 JediMode_IsPosing(Player* player);
 // True while Jedi Mode is switched on: Tab opens the menu instead of swapping art packs, and Link keeps his detailed model.
 s32 JediMode_IsActive(void);
+s32 JediMode_SenseActive(void);
+static inline s32 JediMode_HasLensVision(PlayState* play) {
+    return play->actorCtx.lensActive || JediMode_SenseActive();
+}
+// Campaign resources. Randomizer, Boss Rush and non-Jedi games keep their own rules.
+s32 JediMode_UsesForceEnergy(void);
+s32 JediMode_ArrowEnergy(void);
+s32 JediMode_VisitFairy(PlayState* play, s32 fountain);
 // True while Jedi Mode is moving Link itself: he just drops off ledges instead of leaping from or hanging on them.
 s32 JediMode_IsControlling(void);
 // The corner gauge and the crosshair, and how far the minimap moves up to make room.
@@ -18,6 +26,18 @@ s16 JediMode_MinimapLift(void);
 s32 JediMode_IsSaber(const ColliderInfo* weapon);
 // Whether a blade counts as a bomb against what it struck; ran into this actor's wall; is what set off this collider.
 s32 JediMode_Cuts(const ColliderInfo* weapon, const ColliderInfo* struck);
+// Actor-specific perception and navigation while under Mind Trick.
+s32 JediMode_MindAffected(Actor* actor);
+void JediMode_MindWander(Actor* actor, f32 speed);
+// Per-actor combat focus and contact handling during Mind Trick.
+s32 JediMode_UpdateDuel(PlayState* play, Actor* actor);
+Player* JediMode_CombatPlayer(PlayState* play);
+Actor* JediMode_Rival(Actor* actor);
+void JediMode_CombatContact(PlayState* play, Actor* actor, s16 radius, s16 height);
+void JediMode_CombatSpawn(Actor* projectile);
+void JediMode_CombatHit(Collider* attack, Collider* defense);
+Collider* JediMode_CombatAttack(Collider* attack, Actor** only);
+void JediMode_CombatResult(Collider* weapon, Collider* result, Actor* foe);
 // What is left of a hurt while Force Protect is up.
 s32 JediMode_Hurt(s32 damage);
 // Takes over what a hurt does to him. False leaves it to the game.

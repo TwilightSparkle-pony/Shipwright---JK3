@@ -1,4 +1,5 @@
 #include "z_en_dh.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_dh/object_dh.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -331,7 +332,7 @@ void EnDh_Attack(EnDh* this, PlayState* play) {
                     AT_NONE; // also TOUCH_NONE
                 this->collider2.elements[0].info.toucher.dmgFlags = this->collider2.elements[0].info.toucher.damage = 0;
                 this->actionState++;
-            } else if (this->collider2.base.atFlags & AT_HIT) {
+            } else if ((this->collider2.base.atFlags & AT_HIT) && this->collider2.base.at == &GET_PLAYER(play)->actor) {
                 this->collider2.base.atFlags &= ~AT_HIT;
                 Actor_SetPlayerKnockbackLargeNoDamage(play, &this->actor, 8.0f, this->actor.shape.rot.y, 8.0f);
             }
@@ -509,7 +510,20 @@ void EnDh_Update(Actor* thisx, PlayState* play) {
     s32 pad40;
 
     EnDh_CollisionCheck(this, play);
-    this->actionFunc(this, play);
+    if (JediMode_MindAffected(&this->actor) && (this->curAction == DH_WALK || this->curAction == DH_ATTACK || this->curAction == DH_RETREAT)) {
+        if (this->curAction != DH_WALK) {
+            this->collider2.base.atFlags = AT_NONE;
+            this->collider2.elements[0].info.toucherFlags = TOUCH_NONE;
+            this->collider2.elements[0].info.toucher.dmgFlags = 0;
+            this->collider2.elements[0].info.toucher.damage = 0;
+            this->retreat = false;
+            EnDh_SetupWalk(this);
+        }
+        JediMode_MindWander(&this->actor, 1.0f);
+        SkelAnime_Update(&this->skelAnime);
+    } else {
+        this->actionFunc(this, play);
+    }
     Actor_MoveXZGravity(&this->actor);
     Actor_UpdateBgCheckInfo(play, &this->actor, 20.0f, 45.0f, 45.0f, 0x1D);
     this->actor.focus.pos = this->headPos;

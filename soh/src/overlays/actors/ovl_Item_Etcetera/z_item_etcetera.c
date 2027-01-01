@@ -5,6 +5,7 @@
  */
 
 #include "z_item_etcetera.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include <assert.h>
 
 #define FLAGS ACTOR_FLAG_UPDATE_CULLING_DISABLED
@@ -203,7 +204,7 @@ void ItemEtcetera_Update(Actor* thisx, PlayState* play) {
 
 void ItemEtcetera_DrawThroughLens(Actor* thisx, PlayState* play) {
     ItemEtcetera* this = (ItemEtcetera*)thisx;
-    if (play->actorCtx.lensActive) {
+    if (JediMode_HasLensVision(play)) {
         func_8002EBCC(&this->actor, play, 0);
         func_8002ED80(&this->actor, play, 0);
         GetItem_Draw(play, this->giDrawId);

@@ -1,4 +1,5 @@
 #include "z_en_skj.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "overlays/actors/ovl_En_Skjneedle/z_en_skjneedle.h"
 #include "objects/object_skj/object_skj.h"
 #include "soh/Enhancements/enhancementTypes.h"
@@ -1334,7 +1335,17 @@ void EnSkj_Update(Actor* thisx, PlayState* play) {
 
     Actor_SetFocus(&this->actor, 30.0f);
     Actor_SetScale(&this->actor, 0.01f);
-    this->actionFunc(this, play);
+    if (JediMode_MindAffected(&this->actor) && (this->action == SKJ_ACTION_WAIT_TO_SHOOT_NEEDLE ||
+        this->action == SKJ_ACTION_SARIA_SONG_IDLE || this->action == SKJ_ACTION_FIGHT ||
+        this->action == SKJ_ACTION_NEEDLE_RECOVER)) {
+        if (this->action != SKJ_ACTION_FIGHT) {
+            EnSkj_SetupStand(this);
+        }
+        JediMode_MindWander(&this->actor, 1.4f);
+        EnSkj_CalculateCenter(this); // resume combat around the new position
+    } else {
+        this->actionFunc(this, play);
+    }
     this->actor.textId = this->textId;
     EnSkj_CollisionCheck(this, play);
     Collider_UpdateCylinder(&this->actor, &this->collider);

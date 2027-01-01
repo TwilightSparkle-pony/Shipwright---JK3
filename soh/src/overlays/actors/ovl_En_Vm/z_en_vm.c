@@ -5,6 +5,7 @@
  */
 
 #include "z_en_vm.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_vm/object_vm.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
@@ -176,7 +177,7 @@ void EnVm_SetupWait(EnVm* this) {
 }
 
 void EnVm_Wait(EnVm* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 dist;
     s16 headRot;
     s16 pad;
@@ -194,7 +195,7 @@ void EnVm_Wait(EnVm* this, PlayState* play) {
 
             dist = this->beamSightRange - this->actor.xzDistToPlayer;
 
-            if (this->actor.xzDistToPlayer <= this->beamSightRange && ABS(headRot) <= 0x2710 && pitch >= 0xE38 &&
+            if (!JediMode_MindAffected(&this->actor) && this->actor.xzDistToPlayer <= this->beamSightRange && ABS(headRot) <= 0x2710 && pitch >= 0xE38 &&
                 this->actor.yDistToPlayer <= 80.0f && this->actor.yDistToPlayer >= -160.0f) {
                 Math_SmoothStepToS(&this->beamRot.x, pitch, 10, 0xFA0, 0);
                 if (Math_SmoothStepToS(&this->headRotY, this->actor.yawTowardsPlayer - this->actor.shape.rot.y, 1,
@@ -260,7 +261,7 @@ void EnVm_SetupAttack(EnVm* this) {
 }
 
 void EnVm_Attack(EnVm* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 pitch = Math_Vec3f_Pitch(&this->beamPos1, &player->actor.world.pos);
     f32 dist;
     Vec3f playerPos;
@@ -432,6 +433,11 @@ void EnVm_Update(Actor* thisx, PlayState* play) {
         Audio_PlayActorSound2(&this->actor, NA_SE_EN_BIMOS_LAZER_GND - SFX_FLAG);
     }
 
+    if (JediMode_MindAffected(thisx) && (this->actionFunc == EnVm_Attack ||
+        (this->actionFunc == EnVm_Wait && this->unk_25E != 0))) {
+        this->beamScale.x = this->beamScale.y = this->beamScale.z = 0.0f;
+        EnVm_SetupWait(this);
+    }
     this->actionFunc(this, play);
     this->beamTexScroll += 0xC;
 

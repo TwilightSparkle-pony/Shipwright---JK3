@@ -2327,8 +2327,10 @@ u8 Item_Give(PlayState* play, u8 item) {
             Health_ChangeBy(play, FULL_HEART_HEALTH);
         }
         return Return_Item(item, MOD_NONE, item);
+    } else if ((item == ITEM_MAGIC_SMALL || item == ITEM_MAGIC_LARGE) && JediMode_UsesForceEnergy()) {
+        return Return_Item(item, MOD_NONE, ITEM_NONE);
     } else if (item == ITEM_MAGIC_SMALL) {
-        if (gSaveContext.magicState != MAGIC_STATE_ADD) {
+        if (gSaveContext.magicState != MAGIC_STATE_ADD && GameInteractor_Should(VB_USE_MAGIC_METER, true)) {
             if (play != NULL) {
                 Magic_Fill(play);
             }
@@ -2345,7 +2347,7 @@ u8 Item_Give(PlayState* play, u8 item) {
 
         return Return_Item(item, MOD_NONE, item);
     } else if (item == ITEM_MAGIC_LARGE) {
-        if (gSaveContext.magicState != MAGIC_STATE_ADD) {
+        if (gSaveContext.magicState != MAGIC_STATE_ADD && GameInteractor_Should(VB_USE_MAGIC_METER, true)) {
             if (play != NULL) {
                 Magic_Fill(play);
             }
@@ -2911,7 +2913,8 @@ s32 Health_ChangeBy(PlayState* play, s16 healthChange) {
     // clang-format off
     if (healthChange > 0) { Audio_PlaySfxGeneral(NA_SE_SY_HP_RECOVER, &gSfxDefaultPos, 4,
                                                    &gSfxDefaultFreqAndVolScale, &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
-    } else if ((gSaveContext.isDoubleDefenseAcquired != 0) && (healthChange < 0)) {
+    } else if (healthChange < 0 && gSaveContext.isDoubleDefenseAcquired &&
+               GameInteractor_Should(VB_USE_DOUBLE_DEFENSE, true, (s32)gSaveContext.ship.quest.id)) {
         healthChange >>= 1;
         osSyncPrintf("ハート減少半分！！＝%d\n", healthChange); // "Heart decrease halved!!＝%d"
     }
@@ -3069,7 +3072,7 @@ void Inventory_ChangeAmmo(s16 item, s16 ammoChange) {
 }
 
 void Magic_Fill(PlayState* play) {
-    if (gSaveContext.isMagicAcquired) {
+    if (GameInteractor_Should(VB_FILL_MAGIC_METER, true) && gSaveContext.isMagicAcquired) {
         gSaveContext.prevMagicState = gSaveContext.magicState;
         gSaveContext.magicFillTarget = (gSaveContext.isDoubleMagicAcquired + 1) * MAGIC_NORMAL_METER;
         gSaveContext.magicState = MAGIC_STATE_FILL;
@@ -3086,6 +3089,11 @@ void Magic_Reset(PlayState* play) {
 }
 
 s32 Magic_RequestChange(PlayState* play, s16 amount, s16 type) {
+    s32 result = false;
+    if (!GameInteractor_Should(VB_CHANGE_MAGIC, true, play, (s32)amount, (s32)type, &result)) {
+        return result;
+    }
+
     if (!gSaveContext.isMagicAcquired) {
         return false;
     }
@@ -3349,7 +3357,7 @@ void Interface_UpdateMagicBar(PlayState* play) {
                         break;
                     }
                 }
-                if ((gSaveContext.magic == 0) ||
+                if (!GameInteractor_Should(VB_HAVE_MAGIC_FOR_LENS, gSaveContext.magic != 0) ||
                     ((Player_GetEnvironmentalHazard(play) >= 2) && (Player_GetEnvironmentalHazard(play) < 5)) ||
                     !hasLens || !play->actorCtx.lensActive) {
                     play->actorCtx.lensActive = false;
@@ -3366,7 +3374,9 @@ void Interface_UpdateMagicBar(PlayState* play) {
 
                 interfaceCtx->unk_230--;
                 if (interfaceCtx->unk_230 == 0) {
-                    gSaveContext.magic--;
+                    if (GameInteractor_Should(VB_CONSUME_LENS_MAGIC, true)) {
+                        gSaveContext.magic--;
+                    }
                     interfaceCtx->unk_230 = 80;
                 }
             }
@@ -5411,7 +5421,7 @@ void Interface_Draw(PlayState* play) {
             Interface_DrawLineupTick(play);
         }
 
-        if (fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) {
+        if ((fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) && GameInteractor_Should(VB_USE_MAGIC_METER, true)) {
             Interface_DrawMagicBar(play);
         }
 
@@ -6809,7 +6819,8 @@ void Interface_Update(PlayState* play) {
     if ((play->pauseCtx.state == 0) && (play->pauseCtx.debugState == 0) && (msgCtx->msgMode == MSGMODE_NONE) &&
         (play->transitionTrigger == TRANS_TRIGGER_OFF) && (play->gameOverCtx.state == GAMEOVER_INACTIVE) &&
         (play->transitionMode == TRANS_MODE_OFF) && ((play->csCtx.state == CS_STATE_IDLE) || !Player_InCsMode(play))) {
-        if ((gSaveContext.isMagicAcquired != 0) && (gSaveContext.magicLevel == 0)) {
+        if ((gSaveContext.isMagicAcquired != 0) && (gSaveContext.magicLevel == 0) &&
+            GameInteractor_Should(VB_USE_MAGIC_METER, true)) {
             gSaveContext.magicLevel = gSaveContext.isDoubleMagicAcquired + 1;
             gSaveContext.magicState = MAGIC_STATE_STEP_CAPACITY;
             osSyncPrintf(VT_FGCOL(YELLOW));

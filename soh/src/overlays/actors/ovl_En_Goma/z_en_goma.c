@@ -1,4 +1,5 @@
 #include "z_en_goma.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/gameplay_dangeon_keep/gameplay_dangeon_keep.h"
 #include "objects/object_gol/object_gol.h"
 #include "overlays/actors/ovl_Boss_Goma/z_boss_goma.h"
@@ -204,7 +205,7 @@ void EnGoma_SetupFlee(EnGoma* this) {
 void EnGoma_Flee(EnGoma* this, PlayState* play) {
     SkelAnime_Update(&this->skelanime);
     Math_ApproachF(&this->actor.speedXZ, 20.0f / 3.0f, 0.5f, 2.0f);
-    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) + 0x8000,
+    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &JediMode_CombatPlayer(play)->actor) + 0x8000,
                    3, 2000);
     Math_ApproachS(&this->actor.shape.rot.y, this->actor.world.rot.y, 2, 3000);
 
@@ -276,7 +277,7 @@ void EnGoma_EggFallToGround(EnGoma* this, PlayState* play) {
 }
 
 void EnGoma_Egg(EnGoma* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 i;
 
     this->eggSquishAngle += 1.0f;
@@ -312,7 +313,7 @@ void EnGoma_SetupHatch(EnGoma* this, PlayState* play) {
     Actor_SetScale(&this->actor, 0.005f);
     this->gomaType = ENGOMA_NORMAL;
     this->actionTimer = 5;
-    this->actor.shape.rot.y = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor);
+    this->actor.shape.rot.y = Actor_WorldYawTowardActor(&this->actor, &JediMode_CombatPlayer(play)->actor);
     this->actor.world.rot.y = this->actor.shape.rot.y;
     EnGoma_SpawnHatchDebris(this, play);
     this->eggScale = 1.0f;
@@ -467,7 +468,7 @@ void EnGoma_PrepareJump(EnGoma* this, PlayState* play) {
     SkelAnime_Update(&this->skelanime);
     Math_ApproachZeroF(&this->actor.speedXZ, 0.5f, 2.0f);
 
-    targetAngle = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor);
+    targetAngle = Actor_WorldYawTowardActor(&this->actor, &JediMode_CombatPlayer(play)->actor);
     Math_ApproachS(&this->actor.world.rot.y, targetAngle, 2, 4000);
     Math_ApproachS(&this->actor.shape.rot.y, targetAngle, 2, 3000);
 
@@ -527,7 +528,7 @@ void EnGoma_Jump(EnGoma* this, PlayState* play) {
 void EnGoma_Stand(EnGoma* this, PlayState* play) {
     SkelAnime_Update(&this->skelanime);
     Math_ApproachZeroF(&this->actor.speedXZ, 0.5f, 2.0f);
-    Math_ApproachS(&this->actor.shape.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor), 2,
+    Math_ApproachS(&this->actor.shape.rot.y, Actor_WorldYawTowardActor(&this->actor, &JediMode_CombatPlayer(play)->actor), 2,
                    3000);
 
     if (this->actionTimer == 0) {
@@ -601,8 +602,8 @@ void EnGoma_LookAtPlayer(EnGoma* this, PlayState* play) {
     s16 eyePitch;
     s16 eyeYaw;
 
-    eyeYaw = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.shape.rot.y;
-    eyePitch = Actor_WorldPitchTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.shape.rot.x;
+    eyeYaw = Actor_WorldYawTowardActor(&this->actor, &JediMode_CombatPlayer(play)->actor) - this->actor.shape.rot.y;
+    eyePitch = Actor_WorldPitchTowardActor(&this->actor, &JediMode_CombatPlayer(play)->actor) - this->actor.shape.rot.x;
 
     if (eyeYaw > 6000) {
         eyeYaw = 6000;
@@ -616,7 +617,7 @@ void EnGoma_LookAtPlayer(EnGoma* this, PlayState* play) {
 
 void EnGoma_UpdateHit(EnGoma* this, PlayState* play) {
     static Vec3f sShieldKnockbackVel = { 0.0f, 0.0f, 20.0f };
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     if (this->hurtTimer != 0) {
         this->hurtTimer--;
@@ -711,7 +712,7 @@ void EnGoma_SetFloorRot(EnGoma* this) {
 void EnGoma_Update(Actor* thisx, PlayState* play) {
     EnGoma* this = (EnGoma*)thisx;
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     if (this->actionTimer != 0) {
         this->actionTimer--;

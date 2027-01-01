@@ -5,6 +5,7 @@
  */
 
 #include "z_en_geldb.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_geldb/object_geldb.h"
 #include "soh/Enhancements/randomizer/randomizer_entrance.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -273,7 +274,7 @@ void EnGeldB_Destroy(Actor* thisx, PlayState* play) {
 }
 
 s32 EnGeldB_ReactToPlayer(PlayState* play, EnGeldB* this, s16 arg2) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Actor* thisx = &this->actor;
     s16 angleToWall;
     s16 angleToLink;
@@ -424,7 +425,7 @@ void EnGeldB_SetupReady(EnGeldB* this) {
 }
 
 void EnGeldB_Ready(EnGeldB* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 pad;
     s16 angleToLink;
 
@@ -491,7 +492,7 @@ void EnGeldB_Advance(EnGeldB* this, PlayState* play) {
     s32 prevKeyFrame;
     s32 playSpeed;
     s16 facingAngletoLink;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     if (!EnGeldB_DodgeRanged(play, this)) {
         Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 0x2EE, 0);
@@ -575,7 +576,7 @@ void EnGeldB_SetupRollForward(EnGeldB* this) {
 }
 
 void EnGeldB_RollForward(EnGeldB* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 facingAngleToLink = player->actor.shape.rot.y - this->actor.shape.rot.y;
 
     if (SkelAnime_Update(&this->skelAnime)) {
@@ -656,7 +657,7 @@ void EnGeldB_Circle(EnGeldB* this, PlayState* play) {
     s32 thisKeyFrame;
     s32 pad;
     s32 prevKeyFrame;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 0xFA0, 1);
     if (!EnGeldB_DodgeRanged(play, this) && !EnGeldB_ReactToPlayer(play, this, 0)) {
@@ -740,7 +741,7 @@ void EnGeldB_Circle(EnGeldB* this, PlayState* play) {
 
 void EnGeldB_SetupSpinDodge(EnGeldB* this, PlayState* play) {
     s16 sp3E;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 lastFrame = Animation_GetLastFrame(&gGerudoRedSidestepAnim);
 
     Animation_Change(&this->skelAnime, &gGerudoRedSidestepAnim, 1.0f, 0.0f, lastFrame, ANIMMODE_LOOP_INTERP, 0.0f);
@@ -848,7 +849,7 @@ void EnGeldB_SetupSlash(EnGeldB* this) {
 }
 
 void EnGeldB_Slash(EnGeldB* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 angleFacingLink = player->actor.shape.rot.y - this->actor.shape.rot.y;
     s16 angleToLink = this->actor.yawTowardsPlayer - this->actor.shape.rot.y;
 
@@ -906,7 +907,7 @@ void EnGeldB_SetupSpinAttack(EnGeldB* this) {
 }
 
 void EnGeldB_SpinAttack(EnGeldB* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 angleFacingLink;
     s16 angleToLink;
 
@@ -1130,7 +1131,7 @@ void EnGeldB_SetupBlock(EnGeldB* this) {
 }
 
 void EnGeldB_Block(EnGeldB* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 pad;
     s16 angleToLink;
     s16 angleFacingLink;
@@ -1188,7 +1189,7 @@ void EnGeldB_SetupSidestep(EnGeldB* this, PlayState* play) {
     f32 lastFrame = Animation_GetLastFrame(&gGerudoRedSidestepAnim);
 
     Animation_Change(&this->skelAnime, &gGerudoRedSidestepAnim, 1.0f, 0.0f, lastFrame, ANIMMODE_LOOP_INTERP, 0.0f);
-    player = GET_PLAYER(play);
+    player = JediMode_CombatPlayer(play);
     Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 0xFA0, 1);
     linkAngle = player->actor.shape.rot.y;
     if (Math_SinS(linkAngle - this->actor.shape.rot.y) > 0.0f) {
@@ -1209,7 +1210,7 @@ void EnGeldB_SetupSidestep(EnGeldB* this, PlayState* play) {
 void EnGeldB_Sidestep(EnGeldB* this, PlayState* play) {
     s16 behindLinkAngle;
     s16 phi_v1;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 thisKeyFrame;
     s32 prevKeyFrame;
     f32 playSpeed;
@@ -1281,7 +1282,7 @@ void EnGeldB_Sidestep(EnGeldB* this, PlayState* play) {
                 EnGeldB_SetupReady(this);
                 this->timer = (Rand_ZeroOne() * 5.0f) + 1.0f;
             } else {
-                Player* player2 = GET_PLAYER(play);
+                Player* player2 = JediMode_CombatPlayer(play);
                 s16 angleFacingPlayer2 = player2->actor.shape.rot.y - this->actor.shape.rot.y;
 
                 this->actor.world.rot.y = this->actor.shape.rot.y;

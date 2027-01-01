@@ -13148,6 +13148,10 @@ void Player_Action_8084BF1C(Player* this, PlayState* play) {
     LinkAnimationHeader* anim1;
     LinkAnimationHeader* anim2;
 
+    // Keep the entry clearance on vines and compensate by the same distance at the lip.
+    f32 wallDistance = (this->av1.actionVar1 != 0 && JediMode_IsActive()) ? this->ageProperties->wallCheckRadius - 1.0f
+                                                                          : this->ageProperties->unk_3C;
+
     sp84 = sControlInput->rel.stick_y;
     sp80 = sControlInput->rel.stick_x;
 
@@ -13190,7 +13194,7 @@ void Player_Action_8084BF1C(Player* this, PlayState* play) {
         }
 
         Actor_UpdateBgCheckInfo(play, &this->actor, 26.0f, 6.0f, this->ageProperties->ceilingCheckHeight, 7);
-        func_8083F360(play, this, 26.0f, this->ageProperties->unk_3C, 50.0f, -20.0f);
+        func_8083F360(play, this, 26.0f, wallDistance, 50.0f, -20.0f);
     }
 
     if ((this->av2.actionVar2 < 0) || !func_8083FBC0(this, play)) {
@@ -13211,7 +13215,7 @@ void Player_Action_8084BF1C(Player* this, PlayState* play) {
                         if (this->av1.actionVar1 != 0) {
                             this->actor.world.pos.y = temp_f0;
                             this->stateFlags1 &= ~PLAYER_STATE1_CLIMBING_LADDER;
-                            func_8083A5C4(play, this, this->actor.wallPoly, this->ageProperties->unk_3C,
+                            func_8083A5C4(play, this, this->actor.wallPoly, wallDistance,
                                           &gPlayerAnim_link_normal_jump_climb_up_free);
                             this->yaw += 0x8000;
                             this->actor.shape.rot.y = this->yaw;

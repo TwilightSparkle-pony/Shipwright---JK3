@@ -1,4 +1,5 @@
 #include "z_en_sw.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_st/object_st.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include <libultraship/bridge/consolevariablebridge.h>
@@ -701,6 +702,9 @@ s32 func_80B0DEA8(EnSw* this, PlayState* play, s32 arg2) {
     s32 sp54;
     Vec3f sp48;
 
+    if (JediMode_MindAffected(&this->actor)) {
+        return false;
+    }
     if (!(player->stateFlags1 & PLAYER_STATE1_CLIMBING_LADDER) && arg2) {
         return false;
     } else if (func_8002DDF4(play) && arg2) {
@@ -853,7 +857,7 @@ void func_80B0E728(EnSw* this, PlayState* play) {
             this->actionFunc = func_80B0E5E0;
         }
     } else {
-        if (!func_80B0DFFC(this, play)) {
+        if (JediMode_MindAffected(&this->actor) || !func_80B0DFFC(this, play)) {
             this->unk_442 = Rand_S16Offset(20, 10);
             this->unk_444 = func_80B0DE34(this, &this->actor.home.pos);
             this->unk_448 = this->actor.home.pos;

@@ -7,6 +7,7 @@
 #include "soh/Enhancements/randomizer/SeedContext.h"
 #include "soh/Enhancements/randomizer/randomizer_entrance.h"
 #include "soh/ShipInit.hpp"
+#include "soh/Enhancements/JediMode/JediMode.h"
 
 extern "C" {
 #include "src/overlays/actors/ovl_En_Wonder_Talk2/z_en_wonder_talk2.h"
@@ -798,6 +799,10 @@ void TimeSaverOnVanillaBehaviorHandler(GIVanillaBehavior id, bool* should, va_li
             break;
         case VB_BE_ELIGIBLE_FOR_GREAT_FAIRY_REWARD: {
             BgDyYoseizo* bgDyYoseizo = va_arg(args, BgDyYoseizo*);
+            if (JediMode_UsesForceEnergy()) {
+                *should = JediMode_VisitFairy(gPlayState, bgDyYoseizo->fountainType);
+                break;
+            }
             RandomizerInf flag = RAND_INF_MAX;
 
             if (gPlayState->sceneNum == SCENE_GREAT_FAIRYS_FOUNTAIN_SPELLS) {
@@ -1289,6 +1294,10 @@ void TimeSaverOnFlagSetHandler(int16_t flagType, int16_t flag) {
     if (CVarGetInteger(CVAR_ENHANCEMENT("TimeSavers.SkipMiscInteractions"), 0)) {
         switch (flagType) {
             case FLAG_RANDOMIZER_INF:
+                // The Jedi campaign records these visits directly, without queuing a second item.
+                if (JediMode_UsesForceEnergy()) {
+                    break;
+                }
                 switch (flag) {
                     case RAND_INF_ZF_GREAT_FAIRY_REWARD:
                         TimeSaverQueueItem(RG_FARORES_WIND);

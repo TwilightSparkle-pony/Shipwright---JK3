@@ -5,6 +5,7 @@
  */
 
 #include "z_en_floormas.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_wallmaster/object_wallmaster.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -756,6 +757,8 @@ void EnFloormas_JumpAtLink(EnFloormas* this, PlayState* play) {
         this->actor.speedXZ = 0.0f;
         Audio_PlayActorSound2(&this->actor, NA_SE_EN_FLOORMASTER_SM_LAND);
         EnFloormas_SetupLand(this);
+    } else if (JediMode_Rival(&this->actor)) {
+        JediMode_CombatContact(play, &this->actor, 18, 24);
     } else if ((this->actor.yDistToPlayer < -10.0f) && (this->collider.base.ocFlags1 & OC1_HIT) &&
                (&player->actor == this->collider.base.oc)) {
         play->grabPlayer(play, player);

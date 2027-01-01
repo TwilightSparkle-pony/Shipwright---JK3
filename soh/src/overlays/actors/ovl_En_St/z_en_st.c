@@ -5,6 +5,7 @@
  */
 
 #include "z_en_st.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_st/object_st.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -391,7 +392,7 @@ s32 EnSt_CheckHitLink(EnSt* this, PlayState* play) {
         hit = true;
     }
 
-    if (!hit) {
+    if (!hit || JediMode_MindAffected(&this->actor)) {
         return false;
     }
 
@@ -502,7 +503,11 @@ s32 EnSt_CheckColliders(EnSt* this, PlayState* play) {
 
     if (this->stunTimer == 0 && this->takeDamageSpinTimer == 0) {
         // check if the Skulltula has hit link.
-        EnSt_CheckHitLink(this, play);
+        if (JediMode_Rival(&this->actor)) {
+            JediMode_CombatContact(play, &this->actor, this->actor.params == 1 ? 42 : 28, 36);
+        } else {
+            EnSt_CheckHitLink(this, play);
+        }
     }
     return false;
 }
@@ -622,7 +627,8 @@ void EnSt_UpdateYaw(EnSt* this, PlayState* play) {
 
         // calculate the new yaw to or away from the player.
         rot = this->actor.shape.rot;
-        yawTarget = (this->actionFunc == EnSt_WaitOnGround ? this->actor.yawTowardsPlayer : this->initalYaw);
+        yawTarget = (!JediMode_MindAffected(&this->actor) && this->actionFunc == EnSt_WaitOnGround)
+                        ? this->actor.yawTowardsPlayer : this->initalYaw;
         yawDiff = rot.y - (yawTarget ^ yawDir);
         if (ABS(yawDiff) <= 0x4000) {
             Math_SmoothStepToS(&rot.y, yawTarget ^ yawDir, 4, 0x2000, 1);
@@ -688,9 +694,14 @@ void EnSt_Bob(EnSt* this, PlayState* play) {
 }
 
 s32 EnSt_IsCloseToPlayer(EnSt* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 yDist;
 
+    if (JediMode_MindAffected(&this->actor)) {
+        // Big Skulltulas retract. Small ones stay at their current idle station.
+        return this->actor.params != 1 && (this->actionFunc == EnSt_WaitOnGround ||
+               this->actionFunc == EnSt_MoveToGround);
+    }
     if (this->takeDamageSpinTimer != 0) {
         // skull is spinning from damage.
         return false;

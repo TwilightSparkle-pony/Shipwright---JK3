@@ -5,6 +5,7 @@
  */
 
 #include "z_bg_haka_megane.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_hakach_objects/object_hakach_objects.h"
 #include "objects/object_haka_objects/object_haka_objects.h"
 
@@ -109,7 +110,7 @@ void BgHakaMegane_WaitForObject(BgHakaMegane* this, PlayState* play) {
 void BgHakaMegane_UpdateState(BgHakaMegane* this, PlayState* play) {
     Actor* thisx = &this->dyna.actor;
 
-    if (play->actorCtx.lensActive) {
+    if (JediMode_HasLensVision(play)) {
         thisx->flags |= ACTOR_FLAG_REACT_TO_LENS;
         func_8003EBF8(play, &play->colCtx.dyna, this->dyna.bgId);
     } else {

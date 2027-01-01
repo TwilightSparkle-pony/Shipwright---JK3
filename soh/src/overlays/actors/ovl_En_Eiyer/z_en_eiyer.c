@@ -1,4 +1,5 @@
 #include "z_en_eiyer.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_ei/object_ei.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -255,7 +256,7 @@ void EnEiyer_SetupStartAttack(EnEiyer* this) {
 }
 
 void EnEiyer_SetupDiveAttack(EnEiyer* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     this->actor.velocity.y = 0.0f;
     this->basePos.y = player->actor.world.pos.y + 15.0f;
@@ -443,7 +444,7 @@ void EnEiyer_Glide(EnEiyer* this, PlayState* play) {
         }
     }
 
-    if (this->timer == 0 && this->actor.yDistToPlayer < 0.0f && this->actor.xzDistToPlayer < 120.0f) {
+    if (!JediMode_MindAffected(&this->actor) && this->timer == 0 && this->actor.yDistToPlayer < 0.0f && this->actor.xzDistToPlayer < 120.0f) {
         EnEiyer_SetupStartAttack(this);
     }
 
@@ -451,7 +452,7 @@ void EnEiyer_Glide(EnEiyer* this, PlayState* play) {
 }
 
 void EnEiyer_StartAttack(EnEiyer* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Vec3f focus;
 
     SkelAnime_Update(&this->skelanime);
@@ -641,6 +642,17 @@ void EnEiyer_Update(Actor* thisx, PlayState* play) {
     s32 pad;
 
     EnEiyer_UpdateDamage(this, play);
+    if (JediMode_MindAffected(thisx) &&
+        (this->actionFunc == EnEiyer_WanderUnderground || this->actionFunc == EnEiyer_CircleUnderground)) {
+        // Let the real Stinger surface and glide. Formation decoys stay with the native script.
+        EnEiyer_SetupAmbush(this, play);
+    } else if (JediMode_MindAffected(thisx) &&
+        (this->actionFunc == EnEiyer_StartAttack || this->actionFunc == EnEiyer_DiveAttack)) {
+        this->collider.base.atFlags &= ~AT_ON;
+        thisx->world.rot.x = thisx->shape.rot.x = 0;
+        thisx->speedXZ = 1.5f;
+        EnEiyer_SetupGlide(this);
+    }
     this->actionFunc(this, play);
 
     if (this->actor.world.rot.x == 0 || this->actionFunc == EnEiyer_Stunned) {

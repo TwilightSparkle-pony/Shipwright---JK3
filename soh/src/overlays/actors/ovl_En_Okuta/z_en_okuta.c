@@ -1,4 +1,5 @@
 #include "z_en_okuta.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_okuta/object_okuta.h"
 #include "objects/gameplay_field_keep/gameplay_field_keep.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -351,6 +352,9 @@ void EnOkuta_WaitToShoot(EnOkuta* this, PlayState* play) {
     if (Animation_OnFrame(&this->skelAnime, 0.5f)) {
         Audio_PlayActorSound2(&this->actor, NA_SE_EN_OCTAROCK_FLOAT);
     }
+    if (JediMode_MindAffected(&this->actor)) {
+        return;
+    }
     if (this->actor.xzDistToPlayer < 160.0f || this->actor.xzDistToPlayer > 560.0f) {
         EnOkuta_SetupHide(this);
     } else {
@@ -641,6 +645,10 @@ void EnOkuta_Update(Actor* thisx, PlayState* play2) {
             } else {
                 this->actor.home.pos.y = ySurface;
             }
+        }
+        if (this->actionFunc == EnOkuta_Shoot && JediMode_MindAffected(thisx)) {
+            thisx->world.pos.y = thisx->home.pos.y;
+            EnOkuta_SetupWaitToShoot(this);
         }
         this->actionFunc(this, play);
         if (this->actor.params == 0) {

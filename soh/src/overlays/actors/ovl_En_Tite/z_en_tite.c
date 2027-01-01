@@ -5,6 +5,7 @@
  */
 
 #include "z_en_tite.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
 #include "overlays/effects/ovl_Effect_Ss_Dead_Sound/z_eff_ss_dead_sound.h"
 #include "vt.h"
@@ -368,7 +369,7 @@ void EnTite_Attack(EnTite* this, PlayState* play) {
             if (!(this->collider.base.atFlags & AT_HIT) && (this->actor.flags & ACTOR_FLAG_INSIDE_CULLING_VOLUME)) {
                 CollisionCheck_SetAT(play, &play->colChkCtx, &this->collider.base);
             } else {
-                Player* player = GET_PLAYER(play);
+                Player* player = JediMode_CombatPlayer(play);
                 this->collider.base.atFlags &= ~AT_HIT;
                 Animation_MorphToLoop(&this->skelAnime, &object_tite_Anim_0012E4, 4.0f);
                 this->actor.speedXZ = -6.0f;
@@ -449,7 +450,7 @@ void EnTite_TurnTowardPlayer(EnTite* this, PlayState* play) {
     if ((this->actor.params == TEKTITE_BLUE) && (this->actor.bgCheckFlags & 0x20)) {
         this->actor.world.pos.y += this->actor.yDistToWater;
     }
-    angleToPlayer = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.world.rot.y;
+    angleToPlayer = Actor_WorldYawTowardActor(&this->actor, &JediMode_CombatPlayer(play)->actor) - this->actor.world.rot.y;
     if (angleToPlayer > 0) {
         turnVelocity = (angleToPlayer / 42.0f) + 10.0f;
         this->actor.world.rot.y += (turnVelocity * 2);
@@ -898,7 +899,36 @@ void EnTite_Update(Actor* thisx, PlayState* play) {
     EnTite_CheckDamage(thisx, play);
     // Stay still if hit by immunity damage type this frame
     if (thisx->colChkInfo.damageEffect != 0xE) {
-        this->actionFunc(this, play);
+        // Keep the native hops and water landings. Aim the next hop away from Link's actual position.
+        if (JediMode_MindAffected(thisx) &&
+            (this->actionFunc == EnTite_Idle || this->actionFunc == EnTite_TurnTowardPlayer ||
+             this->actionFunc == EnTite_MoveTowardPlayer || this->actionFunc == EnTite_Attack)) {
+            s16 yaw = thisx->yawTowardsPlayer;
+            f32 distance = thisx->xzDistToPlayer;
+            if (this->actionFunc == EnTite_Idle || this->actionFunc == EnTite_TurnTowardPlayer) {
+                thisx->yawTowardsPlayer = (s16)(thisx->shape.rot.y + Rand_CenteredFloat(32000.0f));
+                if (thisx->bgCheckFlags & BGCHECKFLAG_WALL) {
+                    thisx->yawTowardsPlayer = thisx->wallYaw;
+                }
+                thisx->shape.rot.y = thisx->yawTowardsPlayer;
+                EnTite_SetupMoveTowardPlayer(this);
+            }
+            if (this->actionFunc == EnTite_MoveTowardPlayer && thisx->velocity.y <= 0.0f &&
+                (thisx->bgCheckFlags & (BGCHECKFLAG_GROUND | BGCHECKFLAG_WATER))) {
+                thisx->shape.rot.y += (s16)Rand_CenteredFloat(28000.0f);
+                if (thisx->bgCheckFlags & BGCHECKFLAG_WALL) {
+                    thisx->shape.rot.y = thisx->wallYaw;
+                }
+                thisx->world.rot.y = thisx->shape.rot.y;
+            }
+            thisx->yawTowardsPlayer = thisx->shape.rot.y;
+            thisx->xzDistToPlayer = 240.0f;
+            this->actionFunc(this, play);
+            thisx->yawTowardsPlayer = yaw;
+            thisx->xzDistToPlayer = distance;
+        } else {
+            this->actionFunc(this, play);
+        }
         Actor_MoveXZGravity(thisx);
         Actor_UpdateBgCheckInfo(play, thisx, 25.0f, 40.0f, 20.0f, this->unk_2DC);
         // If on water, snap feet to surface and spawn ripples

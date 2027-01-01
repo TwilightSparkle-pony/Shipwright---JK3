@@ -1,4 +1,5 @@
 #include "z_en_rd.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_rd/object_rd.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include <libultraship/bridge/consolevariablebridge.h>
@@ -809,6 +810,37 @@ void EnRd_UpdateDamage(EnRd* this, PlayState* play) {
     }
 }
 
+// Against another enemy use the native reach animation and a contact hit.
+// The player-only grab, auto-lock, freeze and health drain stay on Link's path.
+static void EnRd_ReachRival(EnRd* this, PlayState* play) {
+    if (SkelAnime_Update(&this->skelAnime) || !JediMode_Rival(&this->actor)) {
+        this->grabWaitTimer = 24;
+        EnRd_SetupWalkToPlayer(this, play);
+    } else if (this->skelAnime.curFrame >= 4.0f) {
+        JediMode_CombatContact(play, &this->actor, 36, 55);
+    }
+}
+
+static void EnRd_PursueRival(EnRd* this, PlayState* play) {
+    if (this->actionFunc == EnRd_ReachRival) {
+        EnRd_ReachRival(this, play);
+        return;
+    }
+    if (this->action != 4) {
+        EnRd_SetupWalkToPlayer(this, play);
+    }
+    this->headYRotation = this->upperBodyYRotation = 0;
+    Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 0x500, 0);
+    this->actor.world.rot.y = this->actor.shape.rot.y;
+    SkelAnime_Update(&this->skelAnime);
+    if (!DECR(this->grabWaitTimer) && this->actor.xzDistToPlayer <= 45.0f &&
+        Actor_IsFacingPlayer(&this->actor, 0x38E3)) {
+        Animation_PlayOnce(&this->skelAnime, &gGibdoRedeadGrabStartAnim);
+        this->actor.speedXZ = 0.0f;
+        EnRd_SetupAction(this, EnRd_ReachRival);
+    }
+}
+
 void EnRd_Update(Actor* thisx, PlayState* play) {
     s32 pad;
     EnRd* this = (EnRd*)thisx;
@@ -826,7 +858,18 @@ void EnRd_Update(Actor* thisx, PlayState* play) {
             this->playerStunWaitTimer--;
         }
 
-        this->actionFunc(this, play);
+        if (JediMode_Rival(thisx) && (this->action == 0 || (this->action >= 2 && this->action <= 7))) {
+            EnRd_PursueRival(this, play);
+        } else if (JediMode_MindAffected(&this->actor) && (this->action == 0 || (this->action >= 2 && this->action <= 7))) {
+            if (this->action != 4) {
+                EnRd_SetupWalkToPlayer(this, play);
+            }
+            this->headYRotation = this->upperBodyYRotation = 0;
+            JediMode_MindWander(&this->actor, 0.55f);
+            SkelAnime_Update(&this->skelAnime);
+        } else {
+            this->actionFunc(this, play);
+        }
         if (this->action != 8 && this->actor.speedXZ != 0.0f) {
             Actor_MoveXZGravity(&this->actor);
         }

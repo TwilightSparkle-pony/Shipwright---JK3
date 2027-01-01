@@ -5,6 +5,7 @@
  */
 
 #include "z_bg_haka_sgami.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_haka_objects/object_haka_objects.h"
 #include "objects/object_ice_objects/object_ice_objects.h"
 
@@ -260,7 +261,7 @@ void BgHakaSgami_Spin(BgHakaSgami* this, PlayState* play) {
                                  &scytheVertices[2]);
     }
 
-    if ((this->unk_151 == 0) || play->actorCtx.lensActive) {
+    if ((this->unk_151 == 0) || JediMode_HasLensVision(play)) {
         scytheVertices[0].x = this->actor.world.pos.x + blureEffectVertices1[this->actor.params].z * actorRotYSin +
                               blureEffectVertices1[this->actor.params].x * actorRotYCos;
         scytheVertices[0].y = this->actor.world.pos.y + blureEffectVertices1[this->actor.params].y;

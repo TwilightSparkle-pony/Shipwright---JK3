@@ -2,6 +2,7 @@
 
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
+#include "soh/Enhancements/JediMode/JediMode.h"
 
 extern "C" {
 #include "z64.h"
@@ -44,11 +45,11 @@ static bool HasArrowType(PlayerItemAction itemAction) {
         case PLAYER_IA_BOW:
             return true;
         case PLAYER_IA_BOW_FIRE:
-            return INV_CONTENT(ITEM_ARROW_FIRE) == ITEM_ARROW_FIRE && gSaveContext.magic >= sMagicArrowCosts[0];
+            return INV_CONTENT(ITEM_ARROW_FIRE) == ITEM_ARROW_FIRE && JediMode_ArrowEnergy() >= sMagicArrowCosts[0];
         case PLAYER_IA_BOW_ICE:
-            return INV_CONTENT(ITEM_ARROW_ICE) == ITEM_ARROW_ICE && gSaveContext.magic >= sMagicArrowCosts[1];
+            return INV_CONTENT(ITEM_ARROW_ICE) == ITEM_ARROW_ICE && JediMode_ArrowEnergy() >= sMagicArrowCosts[1];
         case PLAYER_IA_BOW_LIGHT:
-            return INV_CONTENT(ITEM_ARROW_LIGHT) == ITEM_ARROW_LIGHT && gSaveContext.magic >= sMagicArrowCosts[2];
+            return INV_CONTENT(ITEM_ARROW_LIGHT) == ITEM_ARROW_LIGHT && JediMode_ArrowEnergy() >= sMagicArrowCosts[2];
         default:
             return false;
     }
@@ -188,7 +189,7 @@ void RegisterArrowCycle() {
         int32_t magicArrowType = va_arg(args, int32_t);
         int32_t* arrowType = va_arg(args, int32_t*);
 
-        if (gSaveContext.magic < sMagicArrowCosts[magicArrowType]) {
+        if (JediMode_ArrowEnergy() < sMagicArrowCosts[magicArrowType]) {
             *arrowType = ARROW_NORMAL;
         } else {
             *should = false;
@@ -203,7 +204,17 @@ void RegisterArrowCycle() {
         }
 
         int32_t magicArrowType = arrow->actor.params - ARROW_FIRE;
-        Magic_RequestChange(gPlayState, sMagicArrowCosts[magicArrowType], MAGIC_CONSUME_NOW);
+        if (!Magic_RequestChange(gPlayState, sMagicArrowCosts[magicArrowType], MAGIC_CONSUME_NOW) &&
+            JediMode_UsesForceEnergy()) {
+            // Force can be spent on another power between drawing the bow and releasing it.
+            if (arrow->actor.child) {
+                Actor_Kill(arrow->actor.child);
+                arrow->actor.child = nullptr;
+            }
+            arrow->actor.params = ARROW_NORMAL;
+            arrow->collider.info.toucherFlags &= ~0x18;
+            arrow->collider.info.toucher.dmgFlags = DMG_ARROW_NORMAL;
+        }
     });
 }
 

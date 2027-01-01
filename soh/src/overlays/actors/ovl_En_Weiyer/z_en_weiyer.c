@@ -5,6 +5,7 @@
  */
 
 #include "z_en_weiyer.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_ei/object_ei.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -279,7 +280,7 @@ void EnWeiyer_FreeSwim(EnWeiyer* this, PlayState* play) {
                 Rand_ZeroOne() * ((this->actor.home.pos.y - this->actor.floorHeight) / 2.0f) + this->actor.floorHeight;
         }
     } else {
-        Player* player = GET_PLAYER(play);
+        Player* player = JediMode_CombatPlayer(play);
 
         if (this->actor.bgCheckFlags & BGCHECKFLAG_GROUND) {
             this->targetSwimHeight =
@@ -289,7 +290,7 @@ void EnWeiyer_FreeSwim(EnWeiyer* this, PlayState* play) {
                 Rand_ZeroOne() * (this->actor.home.pos.y - this->actor.floorHeight) + this->actor.floorHeight;
         }
 
-        if ((this->actor.xzDistToPlayer < 400.0f) && (fabsf(this->actor.yDistToPlayer) < 250.0f) &&
+        if (!JediMode_MindAffected(&this->actor) && (this->actor.xzDistToPlayer < 400.0f) && (fabsf(this->actor.yDistToPlayer) < 250.0f) &&
             (player->actor.world.pos.y < (this->actor.home.pos.y + 20.0f))) {
             EnWeiyer_SetupAttack(this);
         }
@@ -345,7 +346,7 @@ void EnWeiyer_StuckOnFloor(EnWeiyer* this, PlayState* play) {
 }
 
 s16 EnWeiyer_PitchTowardPlayer(EnWeiyer* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Vec3f vec;
 
     vec.x = player->actor.world.pos.x;
@@ -356,7 +357,7 @@ s16 EnWeiyer_PitchTowardPlayer(EnWeiyer* this, PlayState* play) {
 }
 
 void EnWeiyer_Attack(EnWeiyer* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     SkelAnime_Update(&this->skelAnime);
 
@@ -513,7 +514,7 @@ void EnWeiyer_Stunned(EnWeiyer* this, PlayState* play) {
 }
 
 void EnWeiyer_OutOfWater(EnWeiyer* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 phi_a1;
     s32 phi_a0;
 
@@ -588,6 +589,10 @@ void EnWeiyer_Update(Actor* thisx, PlayState* play) {
 
     this->actor.home.pos.y = this->actor.yDistToWater + this->actor.world.pos.y - 5.0f;
     EnWeiyer_UpdateDamage(this, play);
+    if (JediMode_MindAffected(thisx) &&
+        (this->actionFunc == EnWeiyer_Attack || this->actionFunc == EnWeiyer_Inactive)) {
+        EnWeiyer_SetupFreeSwim(this);
+    }
     this->actionFunc(this, play);
     this->actor.world.rot.y = this->actor.shape.rot.y;
     this->actor.world.rot.x = -this->actor.shape.rot.x;

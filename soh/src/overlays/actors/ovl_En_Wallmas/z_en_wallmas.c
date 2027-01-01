@@ -5,6 +5,7 @@
  */
 
 #include "z_en_wallmas.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_wallmaster/object_wallmaster.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -300,7 +301,7 @@ void EnWallmas_SetupStun(EnWallmas* this) {
 }
 
 void EnWallmas_WaitToDrop(EnWallmas* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Vec3f* playerPos = &player->actor.world.pos;
 
     this->actor.world.pos = *playerPos;
@@ -343,7 +344,11 @@ void EnWallmas_Drop(EnWallmas* this, PlayState* play) {
     if (!Player_InCsMode(play) && !(player->stateFlags2 & PLAYER_STATE2_MOVING_DYNAPOLY) &&
         (player->invincibilityTimer >= 0) && (this->actor.xzDistToPlayer < 30.0f) &&
         (this->actor.yDistToPlayer < -5.0f) && (-(f32)(player->cylinder.dim.height + 10) < this->actor.yDistToPlayer)) {
-        EnWallmas_SetupTakePlayer(this, play);
+        if (JediMode_Rival(&this->actor)) {
+            JediMode_CombatContact(play, &this->actor, 24, 32);
+        } else {
+            EnWallmas_SetupTakePlayer(this, play);
+        }
     }
 }
 

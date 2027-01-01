@@ -5,6 +5,7 @@
  */
 
 #include "z_bg_gnd_nisekabe.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_demo_kekkai/object_demo_kekkai.h"
 
 #define FLAGS ACTOR_FLAG_UPDATE_CULLING_DISABLED
@@ -40,7 +41,7 @@ void BgGndNisekabe_Destroy(Actor* thisx, PlayState* play) {
 void BgGndNisekabe_Update(Actor* thisx, PlayState* play) {
     BgGndNisekabe* this = (BgGndNisekabe*)thisx;
 
-    if (play->actorCtx.lensActive) {
+    if (JediMode_HasLensVision(play)) {
         this->actor.flags |= ACTOR_FLAG_REACT_TO_LENS;
     } else {
         this->actor.flags &= ~ACTOR_FLAG_REACT_TO_LENS;

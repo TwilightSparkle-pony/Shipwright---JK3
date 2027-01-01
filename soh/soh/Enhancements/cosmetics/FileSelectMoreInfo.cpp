@@ -3,7 +3,7 @@
 
 #include "soh/Enhancements/randomizer/randomizerTypes.h"
 #include "soh/SaveManager.h"
-#include "soh/Enhancements/game-interactor/GameInteractor.h"
+#include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/ShipInit.hpp"
 #include "soh/frame_interpolation.h"
 
@@ -310,7 +310,8 @@ static bool HasItem(s16 fileIndex, u8 item) {
     }
 
     if (item == ITEM_DOUBLE_DEFENSE) {
-        return Save_GetSaveMetaInfo(fileIndex)->isDoubleDefenseAcquired;
+        const auto* meta = Save_GetSaveMetaInfo(fileIndex);
+        return meta->isDoubleDefenseAcquired && GameInteractor_Should(VB_USE_DOUBLE_DEFENSE, true, (s32)meta->quest);
     }
 
     // greg
@@ -474,7 +475,7 @@ static bool ShouldRenderItem(s16 fileIndex, u8 item) {
         return false;
     }
 
-    if (item == ITEM_DOUBLE_DEFENSE && !Save_GetSaveMetaInfo(fileIndex)->isDoubleDefenseAcquired) {
+    if (item == ITEM_DOUBLE_DEFENSE && !HasItem(fileIndex, item)) {
         return false;
     }
 

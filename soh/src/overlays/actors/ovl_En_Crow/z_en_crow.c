@@ -1,4 +1,5 @@
 #include "z_en_crow.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_crow/object_crow.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include <libultraship/bridge/consolevariablebridge.h>
@@ -231,7 +232,7 @@ void EnCrow_SetupRespawn(EnCrow* this) {
 // Action functions
 
 void EnCrow_FlyIdle(EnCrow* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 skelanimeUpdated;
     s16 var;
 
@@ -289,7 +290,7 @@ void EnCrow_FlyIdle(EnCrow* this, PlayState* play) {
 }
 
 void EnCrow_DiveAttack(EnCrow* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 facingPlayer;
     Vec3f pos;
     s16 target;
@@ -442,6 +443,14 @@ void EnCrow_Update(Actor* thisx, PlayState* play) {
     f32 scale;
 
     EnCrow_UpdateDamage(this, play);
+    if (JediMode_MindAffected(thisx) && thisx->colChkInfo.health) {
+        if (this->actionFunc == EnCrow_DiveAttack) {
+            EnCrow_SetupFlyIdle(this);
+        }
+        if (this->actionFunc == EnCrow_FlyIdle) {
+            this->timer = 2;
+        }
+    }
     this->actionFunc(this, play);
     scale = this->actor.scale.x * 100.0f;
     this->actor.world.rot.y = this->actor.shape.rot.y;

@@ -1614,7 +1614,8 @@ void FileChoose_DrawFileInfo(GameState* thisx, s16 fileIndex, s16 isActive) {
 
         gDPPipeSync(POLY_OPA_DISP++);
 
-        heartType = (Save_GetSaveMetaInfo(fileIndex)->defense == 0) ? 0 : 1;
+        SaveFileMetaInfo* meta = Save_GetSaveMetaInfo(fileIndex);
+        heartType = meta->defense != 0 && GameInteractor_Should(VB_USE_DOUBLE_DEFENSE, true, (s32)meta->quest);
 
         gDPPipeSync(POLY_OPA_DISP++);
         gDPSetCombineLERP(POLY_OPA_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,

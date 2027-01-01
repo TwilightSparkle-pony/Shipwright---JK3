@@ -5,6 +5,7 @@
  */
 
 #include "z_en_firefly.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_firefly/object_firefly.h"
 #include "overlays/actors/ovl_Obj_Syokudai/z_obj_syokudai.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -298,7 +299,7 @@ void EnFirefly_SetupDisturbDiveAttack(EnFirefly* this) {
 }
 
 s32 EnFirefly_ReturnToPerch(EnFirefly* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 distFromHome;
 
     if (this->actor.params != KEESE_NORMAL_PERCH) {
@@ -379,7 +380,7 @@ void EnFirefly_FlyIdle(EnFirefly* this, PlayState* play) {
     }
     skelanimeUpdated = Animation_OnFrame(&this->skelAnime, 0.0f);
     this->actor.speedXZ = (Rand_ZeroOne() * 1.5f) + 1.5f;
-    if (this->onFire || (this->actor.params == KEESE_ICE_FLY) ||
+    if (JediMode_MindAffected(&this->actor) || this->onFire || (this->actor.params == KEESE_ICE_FLY) ||
         ((EnFirefly_ReturnToPerch(this, play) == 0) && (EnFirefly_SeekTorch(this, play) == 0))) {
         if (skelanimeUpdated) {
             rand = Rand_ZeroOne();
@@ -455,7 +456,7 @@ void EnFirefly_Die(EnFirefly* this, PlayState* play) {
 }
 
 void EnFirefly_DiveAttack(EnFirefly* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Vec3f preyPos;
 
     SkelAnime_Update(&this->skelAnime);
@@ -586,7 +587,7 @@ void EnFirefly_Perch(EnFirefly* this, PlayState* play) {
 }
 
 void EnFirefly_DisturbDiveAttack(EnFirefly* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     Vec3f preyPos;
 
     SkelAnime_Update(&this->skelAnime);
@@ -687,6 +688,14 @@ void EnFirefly_Update(Actor* thisx, PlayState* play2) {
 
     EnFirefly_UpdateDamage(this, play);
 
+    if (JediMode_MindAffected(thisx) && thisx->colChkInfo.health) {
+        if (this->actionFunc != EnFirefly_FlyIdle && this->actionFunc != EnFirefly_Stunned) {
+            EnFirefly_SetupFlyIdle(this);
+        }
+        if (this->actionFunc == EnFirefly_FlyIdle) {
+            this->timer = 2;
+        }
+    }
     this->actionFunc(this, play);
 
     if (!(this->actor.flags & ACTOR_FLAG_ATTACHED_TO_ARROW)) {
@@ -729,7 +738,7 @@ s32 EnFirefly_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3
                                Gfx** gfx) {
     EnFirefly* this = (EnFirefly*)thisx;
 
-    if ((this->actor.draw == EnFirefly_DrawInvisible) && !play->actorCtx.lensActive) {
+    if ((this->actor.draw == EnFirefly_DrawInvisible) && !JediMode_HasLensVision(play)) {
         *dList = NULL;
     } else if (limbIndex == 1) {
         pos->y += 2300.0f;

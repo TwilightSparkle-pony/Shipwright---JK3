@@ -1,4 +1,5 @@
 #include "z_en_skb.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
 #include "objects/object_skb/object_skb.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -261,7 +262,7 @@ void EnSkb_Advance(EnSkb* this, PlayState* play) {
     s32 thisKeyFrame;
     s32 prevKeyFrame;
     f32 playSpeed;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     if ((this->breakFlags != 0) && ((play->gameplayFrames & 0xF) == 0)) {
         this->headlessYawOffset = Rand_CenteredFloat(50000.0f);
@@ -481,7 +482,7 @@ void func_80AFD968(EnSkb* this, PlayState* play) {
                         func_80AFD7B4(this, play);
                         return;
                     }
-                    player = GET_PLAYER(play);
+                    player = JediMode_CombatPlayer(play);
                     if (this->breakFlags == 0) {
                         if ((this->actor.colChkInfo.damageEffect == 0xD) ||
                             ((this->actor.colChkInfo.damageEffect == 0xE) &&
@@ -505,7 +506,17 @@ void EnSkb_Update(Actor* thisx, PlayState* play) {
     func_80AFD968(this, play);
     Actor_MoveXZGravity(&this->actor);
     Actor_UpdateBgCheckInfo(play, &this->actor, 15.0f, 30.0f, 60.0f, 0x1D);
-    this->actionFunc(this, play);
+    if (JediMode_MindAffected(&this->actor) && this->actionState >= 3 && this->actionState <= 5 &&
+        (!IS_DAY || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0))) {
+        if (this->actionState != 4) {
+            func_80AFD0A4(this);
+            this->setColliderAT = 0;
+        }
+        JediMode_MindWander(&this->actor, this->actor.scale.y * 160.0f);
+        SkelAnime_Update(&this->skelAnime);
+    } else {
+        this->actionFunc(this, play);
+    }
     this->actor.focus.pos = this->actor.world.pos;
     this->actor.focus.pos.y += (3000.0f * this->actor.scale.y);
     if (this->setColliderAT != 0) {

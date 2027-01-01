@@ -5,6 +5,7 @@
  */
 
 #include "z_en_rr.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_rr/object_rr.h"
 #include "vt.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -499,6 +500,14 @@ void EnRr_CollisionCheck(EnRr* this, PlayState* play) {
                     EnRr_SetupStunned(this);
                     return;
             }
+        }
+        // The stock OC cylinders only overlap Link. Bite the rival during the open-mouth frames.
+        if (JediMode_Rival(&this->actor)) {
+            if (!this->ocTimer && !this->actor.colorFilterTimer && this->actionFunc == EnRr_Reach &&
+                (this->reachState == REACH_OPEN || this->reachState == REACH_GAPE)) {
+                JediMode_CombatContact(play, &this->actor, 48, 64);
+            }
+            return;
         }
         if ((this->ocTimer == 0) && (this->actor.colorFilterTimer == 0) && (player->invincibilityTimer == 0) &&
             !(player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) &&

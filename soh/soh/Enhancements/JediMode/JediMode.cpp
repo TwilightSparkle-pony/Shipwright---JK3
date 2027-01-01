@@ -3,9 +3,10 @@
 //   1 blade on / off (or puts an item away), 2 blade type (single, dual, staff), 3 blade color
 //   H J L U are the C buttons (left, down, right, up), E or Enter is the game's own A button, Tab or M opens the pause menu
 //   mouse look, WASD, Shift walk, Space jump (hold to go higher), C crouch (roll when running)
-//   F uses the chosen Force power, Q and R choose, F1 pushes, F2 pulls, F3 is Force Speed
+//   Q and R choose a Force power, F uses it. Direct shortcuts: F1 Push, F2 Pull, F3 Speed, F4 Sense, 5 Heal.
 //   left mouse swing, Ctrl target, right mouse or Alt throws the blade (kicks with the staff), middle mouse changes style
 #include "JediMode.h"
+#include "soh/Enhancements/custom-message/CustomMessageManager.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
 #include "soh/frame_interpolation.h"
@@ -13,6 +14,7 @@
 #include "soh/Enhancements/audio/AudioSettings.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/Context.h>
+#include <libultraship/bridge/resourcebridge.h>
 #include <ship/window/Window.h>
 #include <ship/window/gui/Gui.h>
 #include <spdlog/spdlog.h>
@@ -30,6 +32,9 @@
 
 extern "C" {
 #include "macros.h"
+#include "overlays/actors/ovl_Bg_Dy_Yoseizo/z_bg_dy_yoseizo.h"
+#include "overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.h"
+#include "overlays/actors/ovl_Boss_Goma/z_boss_goma.h"
 #include "functions.h"
 #include "variables.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
@@ -39,22 +44,61 @@ extern "C" {
 #include "overlays/actors/ovl_En_Mb/z_en_mb.h"
 #include "overlays/actors/ovl_En_Rd/z_en_rd.h"
 #define this thisx
+#include "overlays/actors/ovl_En_Ik/z_en_ik.h"
+#include "overlays/actors/ovl_En_Goma/z_en_goma.h"
+#include "overlays/actors/ovl_En_Ge2/z_en_ge2.h"
+#include "overlays/actors/ovl_En_GeldB/z_en_geldb.h"
+#include "overlays/actors/ovl_En_Skb/z_en_skb.h"
+#include "overlays/actors/ovl_En_Heishi1/z_en_heishi1.h"
+#include "overlays/actors/ovl_En_Dh/z_en_dh.h"
+#include "overlays/actors/ovl_En_Dodojr/z_en_dodojr.h"
 #include "overlays/actors/ovl_En_St/z_en_st.h"
 #undef this
 #include "overlays/actors/ovl_En_Test/z_en_test.h"
 #include "overlays/actors/ovl_En_Wf/z_en_wf.h"
 #include "overlays/actors/ovl_En_Zf/z_en_zf.h"
+#include "objects/object_geldb/object_geldb.h"
+#include "objects/object_skb/object_skb.h"
+#include "objects/object_ik/object_ik.h"
 #include "objects/object_mb/object_mb.h"
 #include "objects/object_rd/object_rd.h"
 #include "objects/object_sk2/object_sk2.h"
 #include "objects/object_wf/object_wf.h"
 #include "objects/object_zf/object_zf.h"
 #include "soh/framebuffer_effects.h"
+void BossGoma_FloorDamaged(BossGoma*, PlayState*);
+void BossGoma_WallClimb(BossGoma*, PlayState*);
+void EnGe2_Update(Actor*, PlayState*);
+void EnGe2_Stand(EnGe2*, PlayState*);
+void EnGeldB_SetupReady(EnGeldB*);
+void EnRd_SetupIdle(EnRd*);
+void func_80AFD0A4(EnSkb*);
+void EnGe2_Walk(EnGe2*, PlayState*);
+void EnGe2_AboutTurn(EnGe2*, PlayState*);
+void EnGe2_TurnPlayerSpotted(EnGe2*, PlayState*);
+void EnHeishi1_Walk(EnHeishi1*, PlayState*);
+void EnHeishi1_Wait(EnHeishi1*, PlayState*);
+void EnHeishi1_WaitNight(EnHeishi1*, PlayState*);
+void EnWf_SetupWait(EnWf*);
+void func_80A7489C(EnIk*); // combat idle
+void EnGoma_SetupChasePlayer(EnGoma*);
+void EnGoma_ChasePlayer(EnGoma*, PlayState*);
+void EnGoma_Stand(EnGoma*, PlayState*);
+void EnGoma_PrepareJump(EnGoma*, PlayState*);
+void EnGoma_Jump(EnGoma*, PlayState*);
+void EnDh_Walk(EnDh*, PlayState*);
+void EnDh_Attack(EnDh*, PlayState*);
+void EnDh_Retreat(EnDh*, PlayState*);
+void EnDodojr_CrawlTowardsTarget(EnDodojr*, PlayState*);
+void EnTest_SetupIdle(EnTest*);
+void func_80B45384(EnZf*);
 float OTRGetAspectRatio();
 void SkelAnime_GetFrameData(AnimationHeader* animation, s32 frame, s32 limbCount, Vec3s* frameTable);
 extern Gfx D_80116280[]; // makes Link's own model see-through
 extern PlayState* gPlayState;
 extern EffectSsInfo sEffectSsInfo;
+extern s32 sDListsLodOffset;
+int ResourceMgr_OTRSigCheck(char* imgData);
 extern Gfx* gPlayerLeftHandClosedDLs[];
 extern Gfx* sPlayerRightHandClosedDLs[];
 void Player_UseItem(PlayState* play, Player* player, s32 item);
@@ -76,6 +120,11 @@ void Player_Action_8084279C(Player* player, PlayState* play);
 void Player_Action_8084411C(Player* player, PlayState* play); // in the air
 void Actor_Draw(PlayState* play, Actor* actor);
 void Player_Action_80845CA4(Player* player, PlayState* play); // walking in or out through an exit
+void Player_Action_8084B78C(Player* player, PlayState* play); // grab, push, pull
+void Player_Action_8084B898(Player* player, PlayState* play);
+void Player_Action_8084B9E4(Player* player, PlayState* play);
+void Player_Action_8084BF1C(Player* player, PlayState* play); // climb wall or ladder
+void Player_Action_8084BDFC(Player* player, PlayState* play); // pull up over edge
 void Player_Action_8084D610(Player* player, PlayState* play); // these six are swimming
 void Player_Action_8084D7C4(Player* player, PlayState* play);
 void Player_Action_8084D84C(Player* player, PlayState* play);
@@ -134,6 +183,7 @@ struct Pose {
     Vec3f root;
     Quat rot[kLimbs];
     Quat blade[2]; // right, left
+    Vec3f staffOffset{};
 };
 
 std::vector<u8> sPak;
@@ -156,6 +206,18 @@ bool sActive = false; // Jedi Mode is switched on
 bool sLit = true;     // the blade is meant to be out
 bool sItem = false;   // one of the game's own items is in his hands
 int sType = SINGLE;
+int sMenuSaber = -1; // apply after unpausing and putting away any native item
+// Academy extends a blade over one second and releases the attack lock after 250 ms.
+constexpr int kBladeTicks = 20;
+constexpr float kAttackLength = 5.0f / kBladeTicks;
+
+struct SaberChange {
+    const Clip* clip;
+    int tick;
+    float frame;
+    bool out;
+};
+SaberChange sChange = {};
 int sColor = 0;
 float sExtend = 0.0f; // 0 = blade in, 1 = fully out
 Pose sPose;
@@ -165,7 +227,7 @@ bool sKeyWas[48];
 // Sounds are mixed straight into the game's own output, on its audio thread. Two sounds on the same channel replace each
 // other, except on AUTO, and the loops only last as long as they keep being asked for.
 enum Channel { AUTO, WEAPON, BODY };
-enum LoopSlot { HUM, FLYING, RUSH, SENSING, GUARDING, ZAPPING, LOOP_MAX };
+enum LoopSlot { HUM, FLYING, RUSH, SENSING, GUARDING, ZAPPING, RAGING, GRIPPING, LOOP_MAX };
 struct Voice {
     const Sound* sound = nullptr;
     u32 at = 0;
@@ -444,9 +506,127 @@ void UpdateFx() {
     sMarks.erase(std::remove_if(sMarks.begin(), sMarks.end(), [](const Mark& m) { return m.age >= 200; }), sMarks.end());
 }
 
-// The Force. Nothing raises it above 100.
+// Force energy starts full. Raising the limit during play leaves the extra space to regenerate.
 float sForce = 100.0f;
+float sForceMax = 100.0f;
 int sForceFlash = 0; // ticks the gauge still blinks red after asking for too much
+
+bool FairyProgression(int quest) {
+    return quest != QUEST_RANDOMIZER && quest != QUEST_BOSSRUSH &&
+           CVarGetInteger(CVAR_ENHANCEMENT("JediMode.Enabled"), 1);
+}
+
+// The three fountain entrances share a scene. Use the persistent per-entrance checks,
+// with the old abilities as a fallback for saves made before the checks were tracked.
+constexpr RandomizerInf kForceFountains[] = { RAND_INF_DMT_GREAT_FAIRY_REWARD, RAND_INF_DMC_GREAT_FAIRY_REWARD,
+                                              RAND_INF_OGC_GREAT_FAIRY_REWARD };
+
+bool ClaimedFairy(int fountain) {
+    if (fountain < 0 || fountain >= (int)ARRAY_COUNT(kForceFountains)) {
+        return false;
+    }
+    if (Flags_GetRandomizerInf(kForceFountains[fountain])) {
+        return true;
+    }
+    switch (fountain) {
+        case 0:
+            return gSaveContext.isMagicAcquired;
+        case 1:
+            return gSaveContext.isDoubleMagicAcquired;
+        case 2:
+            return gSaveContext.isDoubleDefenseAcquired;
+        default:
+            return false;
+    }
+}
+
+int FairyLevel() {
+    return ClaimedFairy(0) + ClaimedFairy(1) + ClaimedFairy(2);
+}
+
+bool UseForceFairyDialogue() {
+    return gPlayState && gPlayState->sceneNum == SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC &&
+           gSaveContext.language == LANGUAGE_ENG && JediMode_UsesForceEnergy();
+}
+
+// The game's eight normal text colors stay available. Use a separate index for the filled gauge blue.
+constexpr int kForceTextColor = 8;
+
+void LoadForceText(bool* loadFromMessageTable, const std::string& text, TextBoxType type) {
+    CustomMessage message(text, type);
+    message.Format();
+    // Insert the color controls after formatting so the reset byte (0x40) isn't read as a name.
+    message.Replace("{energy}",
+                    std::string("\x05") + static_cast<char>(0x40 | kForceTextColor) + "Force Energy\x05\x40");
+    message.LoadIntoFont();
+    *loadFromMessageTable = false;
+}
+
+void OpenForceText(uint16_t* textId, bool* loadFromMessageTable) {
+    if (!*loadFromMessageTable || !UseForceFairyDialogue()) {
+        return;
+    }
+
+    // @ is the save name, & is a line break and ^ starts the next box.
+    std::string text;
+    TextBoxType type = TEXTBOX_TYPE_BLACK;
+    bool hint = false;
+    switch (*textId) {
+        case 0x00D7:
+            text = "Welcome @!&I am the Great Fairy of Power!^I'm going to grant you more&{energy}.^Receive it now!";
+            break;
+        case 0x00D8:
+            text = "Welcome @!&I am the Great Fairy of Wisdom!^I'm going to enhance your&{energy}.^Receive it now!";
+            break;
+        case 0x00D9:
+            text = "Welcome @!&I am the Great Fairy of Courage!^I'm going to increase your&{energy}.^Receive it now!";
+            break;
+        case 0x00E4:
+            type = TEXTBOX_TYPE_BLUE;
+            text = "Your {energy} is enhanced!";
+            hint = CVarGetInteger(CVAR_ENHANCEMENT("TimeSavers.SkipMiscInteractions"), 0);
+            break;
+        case 0x00E5:
+            type = TEXTBOX_TYPE_BLUE;
+            text = "Your {energy} is increased!";
+            break;
+        case 0x00E7:
+            hint = true;
+            break;
+        case 0x00E8:
+        case 0x00E9:
+            text = "Your {energy} has been&enhanced! Now you have 25&more points of energy.";
+            hint = true;
+            break;
+        default:
+            return;
+    }
+    if (hint) {
+        if (!text.empty()) {
+            text += "^";
+        }
+        text += FairyLevel() == 3
+                    ? "You should go visit that&blonde-haired fellow.^He may be able to upgrade&you further."
+                    : "Visit my Fairy sisters for&more energy!";
+    }
+    LoadForceText(loadFromMessageTable, text, type);
+}
+
+bool sFillForceOnLoad = true;
+
+void UpdateForceCapacity() {
+    const bool useTestLevel =
+        IS_RANDO || IS_BOSS_RUSH || CVarGetInteger(CVAR_ENHANCEMENT("JediMode.OverrideEnergy"), 0);
+    const int level =
+        useTestLevel ? std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.EnergyLevel"), 0), 0, 4) : FairyLevel();
+    const float capacity = 100.0f + 25.0f * level;
+    if (sFillForceOnLoad || capacity > sForceMax) {
+        sForce = capacity;
+        sFillForceOnLoad = false;
+    }
+    sForceMax = capacity;
+    sForce = std::min(sForce, sForceMax);
+}
 
 bool SpendForce(float cost, float need) {
     if (sForce < need) {
@@ -455,6 +635,100 @@ bool SpendForce(float cost, float need) {
     }
     sForce = std::max(0.0f, sForce - cost);
     return true;
+}
+
+bool sUsingForcePool = false;
+
+bool IsFairySpell(u8 item) {
+    return item == ITEM_DINS_FIRE || item == ITEM_FARORES_WIND || item == ITEM_NAYRUS_LOVE;
+}
+
+void PrepareForcePool(bool sceneLoad) {
+    const bool enabled = JediMode_UsesForceEnergy();
+    if (!sceneLoad && enabled == sUsingForcePool) {
+        return;
+    }
+    sUsingForcePool = enabled;
+    if (!enabled) {
+        return;
+    }
+    // Keep legacy reward flags for progression. No current or pending green meter.
+    gSaveContext.magic = 0;
+    gSaveContext.magicCapacity = 0;
+    gSaveContext.magicLevel = 0;
+    gSaveContext.magicTarget = 0;
+    gSaveContext.magicFillTarget = 0;
+    gSaveContext.magicState = gSaveContext.prevMagicState = MAGIC_STATE_IDLE;
+    gSaveContext.nayrusLoveTimer = 0;
+    gSaveContext.fw.set = 0;
+    gSaveContext.ship.backupFW.set = 0;
+    for (u8& item : gSaveContext.inventory.items) {
+        if (IsFairySpell(item)) {
+            item = ITEM_NONE;
+        }
+    }
+    for (ItemEquips* equips : { &gSaveContext.equips, &gSaveContext.childEquips, &gSaveContext.adultEquips }) {
+        for (size_t i = 0; i < ARRAY_COUNT(equips->buttonItems); ++i) {
+            if (IsFairySpell(equips->buttonItems[i])) {
+                equips->buttonItems[i] = ITEM_NONE;
+                if (i != 0) {
+                    equips->cButtonSlots[i - 1] = SLOT_NONE;
+                }
+            }
+        }
+    }
+}
+
+void RefillForce() {
+    sForce = sForceMax;
+    sForceFlash = 0;
+}
+
+void GrantFairyEnergy(int fountain) {
+    if (fountain >= 0 && fountain < (int)ARRAY_COUNT(kForceFountains) && !ClaimedFairy(fountain)) {
+        Flags_SetRandomizerInf(kForceFountains[fountain]);
+    }
+    UpdateForceCapacity();
+    RefillForce();
+    gSaveContext.healthAccumulator = MAX_HEALTH;
+}
+
+// Use the ordinary item costs. The Lens keeps the game's timer, pause and unequip rules.
+bool ChangeForceEnergy(PlayState* play, int amount, int type) {
+    if (amount < 0) {
+        return false;
+    }
+    switch (type) {
+        case MAGIC_ADD:
+            sForce = std::min(sForceMax, sForce + amount);
+            return true;
+        case MAGIC_CONSUME_LENS:
+            if (gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS) {
+                return true;
+            }
+            if (!play || gSaveContext.magicState != MAGIC_STATE_IDLE || !SpendForce(0, 1)) {
+                return false;
+            }
+            play->interfaceCtx.unk_230 = 80;
+            gSaveContext.magicState = MAGIC_STATE_CONSUME_LENS;
+            return true;
+        case MAGIC_CONSUME_NOW:
+        case MAGIC_CONSUME_NOW_ALT:
+            if (gSaveContext.magicState != MAGIC_STATE_IDLE && gSaveContext.magicState != MAGIC_STATE_CONSUME_LENS) {
+                return false;
+            }
+            if (!SpendForce(static_cast<float>(amount), static_cast<float>(amount))) {
+                return false;
+            }
+            if (play && gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS) {
+                play->actorCtx.lensActive = false;
+                gSaveContext.magicState = MAGIC_STATE_IDLE;
+            }
+            return true;
+        default:
+            // The removed spell and charged sword actions cannot reserve energy.
+            return false;
+    }
 }
 
 // One body half playing one clip, with a short blend whenever the clip changes.
@@ -478,6 +752,7 @@ int sChain = 0;
 int sStyle = 2; // 1 fast, 2 medium, 3 strong
 const Clip* sSwing = nullptr;
 float sSwingFrame = 0.0f;
+bool sStaffToss = false;
 bool sAttackQueued = false;
 
 // Movement, in Jedi Academy units (one unit is kUnit of the game's, before Link's own size).
@@ -644,9 +919,80 @@ void Play(Track& t, const Clip* clip, float frame, int blend = kFadeTicks) {
     t.frame = frame;
 }
 
-void Finish(Track& t, bool loop) {
+Vec3f JointOffset(Player* p, int limb) {
+    const Vec3s& j = ((StandardLimb*)p->skelAnime.skeleton[limb - 1])->jointPos;
+    return { (float)j.x, (float)j.y, (float)j.z };
+}
+
+// Academy's steps can be narrower than a single Link boot. Open both hips by the same amount
+// before blending the stride, and counter-rotate the ankles so the soles keep their orientation.
+void SpaceSteps(Pose& pose, float width) {
+    Player* p = GET_PLAYER(gPlayState);
+    if (!p->skelAnime.skeleton) {
+        return;
+    }
+    const Quat lower = Mul(pose.rot[PLAYER_LIMB_WAIST], pose.rot[PLAYER_LIMB_LOWER]);
+    const Vec3f hips = Add(JointOffset(p, PLAYER_LIMB_L_THIGH), JointOffset(p, PLAYER_LIMB_R_THIGH), -1.0f);
+    float gap = Rotated(lower, hips).x, drop = 0.0f;
+    Quat shin[2];
+    for (int i = 0; i < 2; ++i) {
+        const int l = i ? PLAYER_LIMB_L_THIGH : PLAYER_LIMB_R_THIGH;
+        const Quat thigh = Mul(lower, pose.rot[l]);
+        shin[i] = Mul(thigh, pose.rot[l + 1]);
+        const Vec3f leg = Add(Rotated(thigh, JointOffset(p, l + 1)), Rotated(shin[i], JointOffset(p, l + 2)));
+        gap += i ? leg.x : -leg.x;
+        drop -= leg.y;
+    }
+    const float shortfall = width * hips.z - gap;
+    if (shortfall <= 0.0f || drop <= 0.0f) {
+        return;
+    }
+    const float half = 0.5f * std::min(0.14f, atan2f(shortfall, drop));
+    for (int i = 0; i < 2; ++i) {
+        const int l = i ? PLAYER_LIMB_L_THIGH : PLAYER_LIMB_R_THIGH;
+        const Quat spread = { cosf(half), 0.0f, 0.0f, i ? sinf(half) : -sinf(half) };
+        pose.rot[l] = Mul(Mul(Back(lower), spread), Mul(lower, pose.rot[l]));
+        pose.rot[l + 2] = Mul(Back(Mul(spread, shin[i])), Mul(shin[i], pose.rot[l + 2]));
+    }
+}
+
+void Finish(Track& t, bool loop, float stepWidth = 0.0f) {
     const float last = (float)(t.clip->frames - 1);
     Pose p = Sample(*t.clip, loop ? t.frame : std::min(t.frame, last));
+    if (stepWidth > 0.0f) {
+        SpaceSteps(p, stepWidth);
+    }
+    // Academy spreads these staff turns over several spine bones. Keep Link's chest over his hips
+    // and preserve the clip's gaze before blending into the next swing.
+    if (&t == &sTorso && sType == STAFF && sSwing == t.clip && (sFrom == BL || sFrom == TR) &&
+        (sPhase == WINDUP || sPhase == SWING || sPhase == RECOVER || t.clip == Find("BOTH_T7_TR_BL"))) {
+        // Ease into a wider turn when planted, letting his head follow before the neck limit kicks in.
+        const bool planted = sPhase == SWING && sLegs.clip == t.clip;
+        const Quat upright = { 0.5f, 0.5f, 0.5f, 0.5f };
+        const Quat forward = { 0.0f, 0.70710678f, 0.0f, 0.70710678f };
+        const Quat source = p.rot[kUpper];
+        const Quat gaze = Mul(source, p.rot[kHead]);
+        if (planted) {
+            const Quat before = Sample(*t.clip, std::max(t.frame - 1.0f, 0.0f)).rot[kUpper];
+            const Quat after = Sample(*t.clip, std::min(t.frame + 1.0f, last)).rot[kUpper];
+            p.rot[kUpper] = Blend(p.rot[kUpper], Blend(before, after, 0.5f, false), 0.5f, false);
+        }
+        const float twist = sStaffToss ? 0.43f + 0.37f * t.frame / last : planted ? 0.715f : 0.43f;
+        p.rot[kUpper] = Blend(upright, p.rot[kUpper], twist, false);
+        p.rot[kHead] = Mul(Back(p.rot[kUpper]), Blend(forward, gaze, planted ? 0.75f : 0.5f, false));
+        if (sStaffToss) {
+            // Keep the airborne staff on its own axis while Link turns underneath it.
+            const int arm = PLAYER_LIMB_R_SHOULDER;
+            const Quat hand = Mul(Mul(p.rot[arm], p.rot[arm + 1]), p.rot[arm + 2]);
+            const Quat correction = Mul(Back(Mul(p.rot[kUpper], hand)), Mul(source, hand));
+            const float flight = std::clamp((last - t.frame - 1.0f) * 0.5f, 0.0f, 1.0f);
+            p.blade[0] = Blend(p.blade[0], Mul(correction, p.blade[0]), flight, false);
+        }
+        if (planted || sStaffToss) {
+            const Quat straight = { 0.70710678f, 0.0f, 0.0f, 0.70710678f };
+            p.rot[kHead] = Blend(straight, p.rot[kHead], 0.5f, false);
+        }
+    }
     if (t.fade > 0) {
         const float k = 1.0f - (float)--t.fade / (float)t.fadeLength;
         p.root = Lerp(t.from.root, p.root, k);
@@ -713,6 +1059,17 @@ bool Load() {
         if (frames > 0 && frames < 10000 && off % 2 == 0 && fits(off, frames * kFrameValues * 2)) {
             sClips[id] = { (int)frames, fps, (const s16*)&sPak[off], {} };
         }
+    }
+    // The phase names exceed the pack's 31-character limit. Academy's animation.cfg
+    // defines all three as ranges of the same 31-frame two-handed cast.
+    const Clip* lightning = Find("BOTH_FORCE_2HANDEDLIGHTNING");
+    if (lightning != nullptr && lightning->frames == 31) {
+        const auto phase = [lightning](const char* name, int first, int count) {
+            sClips.emplace(name, Clip{ count, lightning->fps, lightning->data + first * kFrameValues, {} });
+        };
+        phase("BOTH_FORCE_2HANDEDLIGHTNING_START", 0, 5);
+        phase("BOTH_FORCE_2HANDEDLIGHTNING_HOLD", 5, 15);
+        phase("BOTH_FORCE_2HANDEDLIGHTNING_RELEASE", 20, 11);
     }
     for (u32 n = u(); ok && n > 0; n--) {
         const std::string id = name();
@@ -810,8 +1167,20 @@ bool Passing(Player* p) {
            !(p->stateFlags1 & kBusy & ~(PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE));
 }
 
+bool sWallClimb = false;
+
+bool HandsOccupied(Player* p) {
+    return sWallClimb || (p->stateFlags1 & PLAYER_STATE1_CLIMBING_LADDER) ||
+           (p->stateFlags2 & (PLAYER_STATE2_GRABBING_DYNAPOLY | PLAYER_STATE2_MOVING_DYNAPOLY)) ||
+           p->actionFunc == Player_Action_8084B78C || p->actionFunc == Player_Action_8084B898 ||
+           p->actionFunc == Player_Action_8084B9E4;
+}
+
 // The saber stays hidden here and the game moves Link itself.
 bool Busy(Player* p) {
+    if (HandsOccupied(p)) {
+        return true;
+    }
     if (Passing(p)) {
         return false;
     }
@@ -821,10 +1190,9 @@ bool Busy(Player* p) {
 // Jumping, rolling and getting hurt keep Link's own motion for now, blade still in hand.
 bool CanPose(Player* p) {
     return !Busy(p) && (p->actor.bgCheckFlags & 1) && p->actionFunc != Player_Action_Roll &&
-           !(p->stateFlags1 & (PLAYER_STATE1_JUMPING | PLAYER_STATE1_FREEFALL | PLAYER_STATE1_DAMAGED |
-                               PLAYER_STATE1_FIRST_PERSON)) &&
-           !(p->stateFlags2 & (PLAYER_STATE2_GRABBING_DYNAPOLY | PLAYER_STATE2_MOVING_DYNAPOLY |
-                               PLAYER_STATE2_GRABBED_BY_ENEMY));
+           !(p->stateFlags1 &
+             (PLAYER_STATE1_JUMPING | PLAYER_STATE1_FREEFALL | PLAYER_STATE1_DAMAGED | PLAYER_STATE1_FIRST_PERSON)) &&
+           !(p->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY);
 }
 
 int StyleGroup() {
@@ -866,6 +1234,8 @@ Side PickSwing(bool chaining) {
 void SetPhase(Phase phase, const Clip* clip) {
     sPhase = clip == nullptr ? READY : phase;
     sSwing = clip;
+    sStaffToss = phase == LINK && sType == STAFF && clip != nullptr && clip->frames > 1 &&
+                 clip == Find("BOTH_T7_TR_BL");
     sSwingFrame = 0.0f;
 }
 
@@ -881,7 +1251,20 @@ bool Swinging() {
     return (sPhase != READY && sPhase != PARRY) || sAct == ROLL || sAct == ATTACK || sAct == KICK;
 }
 
+struct Rage {
+    int level = 0;
+    float age = 0.0f, duration = 0.0f, stop = 0.0f, recovery = 0.0f;
+    float drainAt = 0.0f;
+    int healthRemainder = 0;
+} sRage;
+
 bool ChainAllowed() {
+    if (sRage.recovery > 0.0f) {
+        return false;
+    }
+    if (sRage.level) {
+        return true;
+    }
     if (sType != SINGLE || sStyle == 1) {
         return true;
     }
@@ -915,6 +1298,9 @@ void UpdateSwing(Player* p, bool attackHeld, bool attackPressed) {
     float speed = sSwing->fps / 20.0f;
     if (sPhase == LINK && sType == SINGLE && sStyle != 2) {
         speed *= sStyle == 1 ? 1.5f : 0.75f;
+    }
+    if (sRage.recovery > 0.0f && sPhase != PARRY) {
+        speed *= 0.75f;
     }
     sSwingFrame += speed;
     // A parry is over in two frames, so its last one is held long enough to be seen.
@@ -997,9 +1383,6 @@ void UpdateThrow(Player* p, bool held) {
         }
     } else {
         sThrowPos = next; // passes through things on the way back so it can never get stuck
-    }
-    if (sThrowTicks % 6 == 0) {
-        p->meleeWeaponInfo[1].active = 0; // lets it hit again if it lingers on something
     }
 }
 
@@ -1292,7 +1675,7 @@ bool TrySpecial(Player* p, bool attack, bool alt, bool crouch, bool jump, bool g
         static const char* const kSingle[] = { "", "BOTH_A1_SPECIAL", "BOTH_A2_SPECIAL", "BOTH_A3_SPECIAL" };
         if (justThrown) { // both buttons were meant; the throw never happened
             sThrow = HELD;
-            sForce = std::min(100.0f, sForce + 10.0f);
+            sForce = std::min(sForceMax, sForce + 10.0f);
         }
         if (!SpendForce(50.0f, 50.0f)) {
             return false;
@@ -1616,17 +1999,33 @@ void Swim(Player* p, float depth, float yaw, float pitch, bool rise, bool sink) 
     }
 }
 
-// The Force powers, by Jedi Academy's own numbers. Each has a level from 0 (not learned) to 3.
-enum Power { POWER_HEAL, POWER_PROTECT, POWER_SPEED, POWER_PUSH, POWER_PULL, POWER_SENSE, POWER_LIGHTNING, POWER_MAX }; // in the order the selection bar shows them
-const char* const kPowerId[] = { "heal", "protect", "speed", "push", "pull", "sense", "lightning" };
+// Academy single-player showPowers order, omitting Absorb and Drain. Level 0 means unlearned.
+enum Power {
+    POWER_HEAL,
+    POWER_PROTECT,
+    POWER_MIND,
+    POWER_SPEED,
+    POWER_PUSH,
+    POWER_PULL,
+    POWER_SENSE,
+    POWER_LIGHTNING,
+    POWER_RAGE,
+    POWER_GRIP,
+    POWER_MAX
+};
+const char* const kPowerId[] = { "heal", "protect", "mind",      "speed", "push",
+                                 "pull", "sense",   "lightning", "rage",  "grip" };
 int sPower = POWER_PUSH; // the one the use key sets off
 int sPowerShow = 0;      // ticks the selection bar stays up
 
 int PowerLevel(int power) {
-    static const char* const kLevel[] = { CVAR_ENHANCEMENT("JediMode.HealLevel"), CVAR_ENHANCEMENT("JediMode.ProtectLevel"),
-                                          CVAR_ENHANCEMENT("JediMode.SpeedLevel"), CVAR_ENHANCEMENT("JediMode.PushLevel"),
-                                          CVAR_ENHANCEMENT("JediMode.PullLevel"), CVAR_ENHANCEMENT("JediMode.SenseLevel"),
-                                          CVAR_ENHANCEMENT("JediMode.LightningLevel") };
+    static const char* const kLevel[] = {
+        CVAR_ENHANCEMENT("JediMode.HealLevel"),      CVAR_ENHANCEMENT("JediMode.ProtectLevel"),
+        CVAR_ENHANCEMENT("JediMode.MindTrickLevel"), CVAR_ENHANCEMENT("JediMode.SpeedLevel"),
+        CVAR_ENHANCEMENT("JediMode.PushLevel"),      CVAR_ENHANCEMENT("JediMode.PullLevel"),
+        CVAR_ENHANCEMENT("JediMode.SenseLevel"),     CVAR_ENHANCEMENT("JediMode.LightningLevel"),
+        CVAR_ENHANCEMENT("JediMode.RageLevel"),      CVAR_ENHANCEMENT("JediMode.GripLevel"),
+    };
     return std::clamp(CVarGetInteger(kLevel[power], 3), 0, 3);
 }
 
@@ -1662,7 +2061,9 @@ void PickPower(int step) {
 
 // Force Speed slows everything but Link. The world only takes a step on some ticks; in between, the actors it skips keep
 // the colliders and hits they had, and the picture glides from their last step to this one.
+constexpr float kSpeedScale[] = { 1.0f, 0.75f, 0.5f, 0.25f };
 bool sSpeed = false;
+float sSpeedScale = 1.0f;
 float sSpeedAge = 0.0f, sSpeedLength = 0.0f; // milliseconds of the slowed world's time
 float sScale = 1.0f;                         // how fast the world runs beside him
 bool sSlowing = false, sWorldRuns = true;
@@ -1676,7 +2077,6 @@ void StopSpeed() {
 }
 
 void ForceSpeed() {
-    static const float kScale[] = { 1.0f, 0.75f, 0.5f, 0.25f };
     if (sSpeed) {
         if (sSpeedAge > 1500.0f) {
             StopSpeed();
@@ -1689,8 +2089,8 @@ void ForceSpeed() {
     }
     sSpeed = true;
     sSpeedAge = 0.0f;
-    sScale = kScale[level];
-    sSpeedLength = 10000.0f * sScale; // always ten of his own seconds
+    sSpeedScale = kSpeedScale[level];
+    sSpeedLength = 10000.0f * sSpeedScale; // always ten of his own seconds
     PlaySound("force/speed");
 }
 
@@ -1698,6 +2098,7 @@ void ForceSpeed() {
 // Force Sense shows living things, and whatever is hidden or not really there, through walls and in color.
 bool sSense = false;
 float sSenseAge = 0.0f, sSenseLength = 0.0f, sSenseStop = 0.0f;
+float sSenseNextDrain = 0.0f, sSenseDrain = 0.0f;
 
 void ForceSense() {
     static const float kLength[] = { 0.0f, 5000.0f, 10000.0f, 20000.0f };
@@ -1708,13 +2109,16 @@ void ForceSense() {
         return;
     }
     const int level = PowerLevel(POWER_SENSE);
-    if (level == 0 || !SpendForce(20.0f, 20.0f)) {
+    const float cost = level == 1 ? 20.0f : 10.0f;
+    if (level == 0 || !SpendForce(cost, cost)) {
         return;
     }
-    sSense = true;
+    sSense = sForce > 0.0f;
+    sSenseNextDrain = 1000.0f;
+    sSenseDrain = level == 3 ? 1.0f : 2.0f;
     sSenseAge = 0.0f;
     sSenseLength = kLength[level];
-    sSenseStop = sSpeed ? 500.0f : 1500.0f;
+    sSenseStop = sSpeed || sRage.level ? 500.0f : 1500.0f;
     PlaySound("force/see");
 }
 
@@ -1728,11 +2132,16 @@ float SpeedView() {
 }
 
 void UpdateSpeed() {
-    if (sSpeed && (sSpeedAge += 50.0f * sScale) >= sSpeedLength) {
+    if (sSpeed && (sSpeedAge += 50.0f * std::min(sSpeedScale, sSlowing ? sScale : 1.0f)) >= sSpeedLength) {
         StopSpeed();
     }
-    if (sSense && (sSenseAge += 50.0f * (sSlowing ? sScale : 1.0f)) >= sSenseLength) {
-        sSense = false;
+    if (sSense) {
+        sSenseAge += 50.0f * (sSlowing ? sScale : 1.0f);
+        if (sSenseAge >= sSenseNextDrain) {
+            SpendForce(sSenseDrain, 0.0f);
+            sSenseNextDrain += 1000.0f;
+        }
+        sSense = sForce > 0.0f && sSenseAge < sSenseLength;
     }
     if (sSense) {
         KeepLoop(SENSING, "force/seeloop", 1.0f, 1.0f);
@@ -1892,6 +2301,9 @@ void Smash(Actor* a, Player* p) {
 }
 
 Vec3f Middle(const Actor* a) {
+    if (a->id == ACTOR_EN_HEISHI1) { // The courtyard guards never set a lock-on focus.
+        return { a->world.pos.x, a->world.pos.y + 45.0f, a->world.pos.z };
+    }
     if (GraspOf(a) == ROLLER) { // curled up, its head is no guide
         return { a->world.pos.x, a->world.pos.y + (float)((const EnGo2*)a)->collider.dim.radius * 0.7f, a->world.pos.z };
     }
@@ -1949,11 +2361,13 @@ struct Thrown {
     Vec3f vel; // Academy units a second
     Grasp kind;
     bool flier;
+    bool fromGrip = false;
     int age, down;
     float radius;
     SkelAnime* skeleton; // its own way of falling over, if it has one
     AnimationHeader* fall;
-    Vec3s pose[60]; // how it stood before
+    Vec3s pose[64]; // how it stood before
+    int contact;    // first grounded tick after Grip
     u32 culling;
     ColliderCylinder hit;
     bool ready = false;
@@ -1982,8 +2396,11 @@ void LetGo(Thrown& t) {
     Actor* a = t.actor;
     a->flags = (a->flags & ~ACTOR_FLAG_UPDATE_CULLING_DISABLED) | t.culling;
     a->velocity = { 0.0f, 0.0f, 0.0f };
-    a->speedXZ = 0.0f;
+    if (!t.fromGrip) {
+        a->speedXZ = 0.0f;
+    }
     t.actor = nullptr;
+    t.fromGrip = false;
 }
 
 // The falls the game made for them, played forward to go down and backward to get up again.
@@ -2032,6 +2449,162 @@ void PoseThrown(Thrown& t) {
     const float stand = std::max(1.0f - (float)t.age / 4.0f, 1.0f - (float)left / 6.0f);
     if (stand > 0.0f) {
         SkelAnime_InterpFrameTable(limbs, t.skeleton->jointTable, t.skeleton->jointTable, t.pose, std::min(1.0f, stand));
+    }
+}
+
+struct GripLanding {
+    const char* animation;
+    int touch, crouch, finish, bendTicks, riseTicks;
+};
+
+GripLanding GripLandingFor(s16 id) {
+    switch (id) {
+        case ACTOR_EN_GELDB:
+            return { gGerudoRedJumpAnim, 0, 3, 16, 3, 12 };
+        case ACTOR_EN_ZF:
+            return { gZfLandingAnim, 0, 5, 20, 4, 11 };
+        case ACTOR_EN_TEST:
+            return { gStalfosLandFromLeapAnim, 0, 3, 11, 3, 9 };
+        case ACTOR_EN_WF:
+            return { gWolfosBackflippingAnim, 8, 10, 12, 3, 8 };
+        case ACTOR_EN_RD:
+            return { gGibdoRedeadStandUpAnim, 31, 11, 32, 5, 18 };
+        case ACTOR_EN_SKB:
+            return { gStalchildWalkingAnim, 0, 0, 0, 1, 5 };
+        default:
+            return {};
+    }
+}
+
+std::unordered_set<Actor*> sGripCry;
+
+void GripRecoveryCry(Actor* a) {
+    if (a->id != ACTOR_EN_ZF || !sGripCry.count(a)) {
+        return;
+    }
+    auto* z = (EnZf*)a;
+    // Frame 9 of the first native idle opens the jaw. A dodge or hit can interrupt it.
+    if (z->action != ENZF_ACTION_3 || !a->colChkInfo.health || !(a->bgCheckFlags & BGCHECKFLAG_GROUND)) {
+        sGripCry.erase(a);
+    } else if (z->skelAnime.curFrame >= 9.0f) {
+        Audio_PlayActorSound2(a, NA_SE_EN_RIZA_CRY);
+        sGripCry.erase(a);
+    }
+}
+
+void GripLandingSound(Actor* a, int elapsed) {
+    // The mixer keeps the pitch and gain pointers after this update.
+    static float heavy = 0.91f, soft = 0.64f, light = 1.16f, secondPaw = 0.88f, clack = 0.42f;
+    auto play = [a](u16 id, float& pitch, float& gain) {
+        Audio_PlaySfxGeneral(id, &a->projectedPos, 4, &pitch, &gain, &gSfxDefaultReverb);
+    };
+    if (elapsed == 0) {
+        switch (a->id) {
+            case ACTOR_EN_TEST:
+                play(NA_SE_EN_RIZA_DOWN, heavy, gSfxDefaultFreqAndVolScale);
+                Audio_PlayActorSound2(a, NA_SE_EN_STAL_WALK);
+                break;
+            case ACTOR_EN_SKB:
+                Audio_PlayActorSound2(a, NA_SE_EN_STALKID_WALK);
+                break;
+            case ACTOR_EN_WF:
+                Audio_PlayActorSound2(a, NA_SE_EN_WOLFOS_WALK);
+                break;
+            case ACTOR_EN_ZF:
+                Audio_PlayActorSound2(a, NA_SE_EN_RIZA_ONGND);
+                break;
+            case ACTOR_EN_RD:
+                play(NA_SE_EN_RIZA_DOWN, light, soft);
+                break;
+            case ACTOR_EN_GELDB:
+                Audio_PlayActorSound2(a, NA_SE_EN_MUSI_LAND);
+                break;
+        }
+    } else if (a->id == ACTOR_EN_WF && elapsed == 2) {
+        play(NA_SE_EN_WOLFOS_WALK, secondPaw, secondPaw);
+    } else if (a->id == ACTOR_EN_SKB && elapsed == 3) {
+        play(NA_SE_EN_STALKID_WALK, light, clack);
+    }
+}
+
+// Interpolate the root as a position and the limbs as rotations, including the long sword arcs.
+void BlendGripDrop(SkelAnime* skel, Vec3s* from, Vec3s* to, float weight) {
+    Vec3s* out = skel->jointTable;
+    if (weight >= 1.0f) {
+        std::copy_n(to, skel->limbCount, out);
+        return;
+    }
+    SkelAnime_InterpFrameTable(1, out, from, to, weight);
+    for (int i = 1; i < skel->limbCount; ++i) {
+        const s16 a[] = { from[i].x, from[i].y, from[i].z };
+        const s16 b[] = { to[i].x, to[i].y, to[i].z };
+        const Quat q = Blend(FromEuler(a), FromEuler(b), weight, false);
+        // At a vertical pivot the two horizontal angles are no longer independent.
+        const float pitch = 2.0f * (q.w * q.y - q.z * q.x);
+        if (fabsf(pitch) > 0.999999f) {
+            out[i] = { 0, (s16)(pitch > 0 ? 0x4000 : -0x4000),
+                       (s16)(int)lroundf(atan2f(q.z, q.w) * (65536.0f / 3.14159265f)) };
+        } else {
+            out[i] = ToEuler(q);
+        }
+    }
+}
+
+void PoseGripDrop(Thrown& t, bool ground) {
+    const auto move = GripLandingFor(t.actor->id);
+    if (!move.animation) {
+        return;
+    }
+    SkelAnime* skel = t.skeleton;
+    if (ground && !t.contact) {
+        t.contact = t.age;
+        t.down = std::max(t.down, t.contact + move.bendTicks + move.riseTicks + 1);
+    }
+    const int elapsed = t.contact ? t.age - t.contact : 0;
+    if (ground && t.contact) {
+        GripLandingSound(t.actor, elapsed);
+    }
+    const int rise = std::max(1, t.down - t.contact - move.bendTicks - 1);
+    const float bend = std::min(1.0f, (float)elapsed / move.bendTicks);
+    const float up = std::clamp((float)(elapsed - move.bendTicks) / rise, 0.0f, 1.0f);
+    auto ease = [](float f) { return f * f * (3.0f - 2.0f * f); };
+    const float sample = move.touch + (move.crouch - move.touch) * bend + (move.finish - move.crouch) * up;
+    auto* anim = (AnimationHeader*)move.animation;
+    const int last = Animation_GetLastFrame(anim);
+    const int frame = std::min(last, (int)sample);
+    Vec3s next[64];
+    SkelAnime_GetFrameData(anim, frame, skel->limbCount, skel->jointTable);
+    if (frame < last && sample > frame) {
+        SkelAnime_GetFrameData(anim, frame + 1, skel->limbCount, next);
+        BlendGripDrop(skel, skel->jointTable, next, sample - frame);
+    }
+    auto* table = skel->jointTable;
+    if (t.actor->id == ACTOR_EN_GELDB) {
+        // Carry the off-hand sword outside the knee as she settles into her guard.
+        SkelAnime_GetFrameData((AnimationHeader*)gGerudoRedNeutralAnim, 0, skel->limbCount, next);
+        std::copy(next + GELDB_LIMB_R_UPPER_ARM, next + GELDB_LIMB_L_SWORD + 1, table + GELDB_LIMB_R_UPPER_ARM);
+        table[GELDB_LIMB_L_WRIST].x -= (s16)(10012.0f * (1.0f - ease(up)));
+    } else if (t.actor->id == ACTOR_EN_WF) {
+        // Spread the forepaws on impact so the elbows clear the floor.
+        const float brace = std::min(1.0f, 2.0f * bend) * (1.0f - up);
+        table[WOLFOS_LIMB_FRONT_RIGHT_UPPER_LEG].z -= (s16)(3800.0f * brace);
+        table[WOLFOS_LIMB_FRONT_LEFT_UPPER_LEG].z += (s16)(3800.0f * brace);
+    }
+    if (t.age < 6) {
+        BlendGripDrop(skel, t.pose, skel->jointTable, ease(t.age / 6.0f));
+    }
+    if (t.actor->id == ACTOR_EN_SKB && t.contact && elapsed < 5) {
+        // Leave both feet planted and let just the ribs, skull and upper arms settle.
+        static constexpr s16 rattle[] = { 610, -470, 305, -175, 76 };
+        const s16 shake = rattle[elapsed];
+        table[10].x += shake / 3;
+        table[11].y += shake;
+        table[13].z += shake;
+        table[16].z -= shake;
+    }
+    if (up > 0.55f) {
+        SkelAnime_GetFrameData((AnimationHeader*)skel->animation, 0, skel->limbCount, next);
+        BlendGripDrop(skel, skel->jointTable, next, ease((up - 0.55f) / 0.45f));
     }
 }
 
@@ -2133,18 +2706,28 @@ bool RunThrown(Thrown& t) {
             t.vel.x = t.vel.z = 0.0f;
         }
     }
-    if (t.age <= 12) { // the push stays visible on it for a moment
+    if (t.fromGrip) {
+        a->focus.pos = Add(a->focus.pos, Add(a->world.pos, was, -1.0f));
+    } else if (t.age <= 12) { // the push stays visible on it for a moment
         for (int i = t.kind == LIVING ? 4 : 1; i > 0; i--) {
             PushFx({ a->world.pos.x + Between(-0.6f, 0.6f) * t.radius, a->world.pos.y + Between(5.0f, t.kind == LIVING ? 50.0f : 15.0f),
                      a->world.pos.z + Between(-0.6f, 0.6f) * t.radius });
         }
     }
     if (t.kind == LIVING) {
-        if (t.age >= t.down && (ground || t.flier || t.age > t.down + 60)) {
+        const bool ready = ground && (!t.fromGrip || t.contact);
+        if (t.age >= t.down && (ready || t.flier || t.age > t.down + 60)) {
+            if (t.fromGrip && ready && a->id == ACTOR_EN_ZF) {
+                sGripCry.insert(a);
+            }
             LetGo(t);
             return false;
         }
-        PoseThrown(t);
+        if (t.fromGrip) {
+            PoseGripDrop(t, ground);
+        } else {
+            PoseThrown(t);
+        }
         return true;
     }
     if (t.kind == PICKUP && Math_Vec3f_DistXYZ(&a->world.pos, &GET_PLAYER(gPlayState)->actor.world.pos) < 45.0f) {
@@ -2185,6 +2768,11 @@ void ThrowActor(Actor* a, Grasp kind, const Vec3f& dir, float force) {
         t->radius = kind == LIVING ? std::clamp((float)a->colChkInfo.cylRadius, 15.0f, 40.0f) : 10.0f;
         t->hit.base.atFlags = 0;
     }
+    if (t->fromGrip) {
+        t->skeleton = nullptr;
+        t->fromGrip = false;
+    }
+    sGripCry.erase(a);
     t->vel = vel;
     t->age = 0;
     if (!t->flier && kind == LIVING && t->skeleton == nullptr) {
@@ -2226,7 +2814,7 @@ void KeepGhost(Player* p) {
         g.left -= 50.0f * slow;
     }
     sGhosts.erase(std::remove_if(sGhosts.begin(), sGhosts.end(), [](const Ghost& g) { return g.left <= 0.0f; }), sGhosts.end());
-    if (!sPoseValid || !sControl || (!sSlowing && sActName != "BOTH_FORCELONGLEAP_START")) {
+    if (!sPoseValid || !sControl || (!sSpeed && sActName != "BOTH_FORCELONGLEAP_START")) {
         return;
     }
     Ghost g;
@@ -2375,6 +2963,22 @@ bool TooBusy() {
 bool sProtect = false;
 float sProtectAge = 0.0f, sProtectLength = 0.0f, sProtectStop = 0.0f;
 
+bool CastingRage() {
+    return sRage.level && sCast != nullptr && sCast == Find("BOTH_FORCE_RAGE");
+}
+
+void StopRage() {
+    if (sRage.level) {
+        if (CastingRage()) {
+            sCast = nullptr;
+            sCastHold = sRooted = 0;
+        }
+        const float left = std::max(0.0f, sRage.duration - sRage.age);
+        sRage = {};
+        sRage.recovery = 10000.0f - left;
+    }
+}
+
 void ForceProtect(bool ground) {
     static const float kLength[] = { 0.0f, 10000.0f, 15000.0f, 20000.0f };
     if (sProtect) {
@@ -2387,6 +2991,7 @@ void ForceProtect(bool ground) {
     if (level == 0 || TooBusy() || !SpendForce(30.0f, 30.0f)) {
         return;
     }
+    StopRage();
     sProtect = true;
     sProtectAge = 0.0f;
     sProtectLength = kLength[level];
@@ -2601,12 +3206,10 @@ void KeepZapping(Player* p, bool held) {
     sCastHold = 2;
     sCastWait = std::max(sCastWait, 100.0f);
     if (level > 1) {
-        const char* const hold = sZapBoth ? "BOTH_FORCE_2HANDEDLIGHTNING_HOLD" : "BOTH_FORCELIGHTNING_HOLD";
+        // Move clears a finished cast before this tick's pose is drawn. Start or repeat the full hold here.
         if (sCast == nullptr) {
-            sCast = Find(hold);
+            sCast = Find(sZapBoth ? "BOTH_FORCE_2HANDEDLIGHTNING_HOLD" : "BOTH_FORCELIGHTNING_HOLD");
             sCastFrame = 0.0f;
-        } else if (sCast == Find(hold)) {
-            sCastFrame = fmodf(sCastFrame, std::max(1.0f, (float)sCast->frames - 1.01f - sCast->fps / 20.0f));
         }
         KeepLoop(ZAPPING, "force/lightning2", 1.0f, 1.0f);
     }
@@ -2662,7 +3265,1555 @@ void KeepZapping(Player* p, bool held) {
     }
 }
 
+// Academy gives Rage the world speed of the preceding Speed level. Both timers run on the same clock.
+void ForceRage(Player* p, bool ground) {
+    if (sRage.level) {
+        if (sRage.age > sRage.stop) {
+            StopRage();
+        }
+        return;
+    }
+    const int level = PowerLevel(POWER_RAGE);
+    if (level == 0 || sRage.recovery > 0.0f || gSaveContext.health <= 0 || 4 * gSaveContext.health < gSaveContext.healthCapacity ||
+        (level < 3 && (TooBusy() || sZap || sHealUnlit)) || !SpendForce(50.0f, 50.0f)) {
+        return;
+    }
+    sProtect = false;
+    sRage = {};
+    sRage.level = level;
+    sRage.duration = 10000.0f * kSpeedScale[level - 1];
+    sRage.stop = sSpeed || sSense ? 500.0f : 1500.0f;
+    PlaySound("force/rage");
+    if (level < 3) {
+        Cast(p, "BOTH_FORCE_RAGE", level == 1 && ground);
+        sCastHold = sCast != nullptr ? (int)ceilf(sCast->frames * 20.0f / sCast->fps) : 0;
+        sRooted = sCastLegs ? sCastHold : 0;
+        if (sRooted) {
+            sMoveF = sMoveR = sVelX = sVelZ = 0.0f;
+        }
+    }
+}
+
+void UpdateRage() {
+    static const float kInterval[] = { 0.0f, 100.0f, 250.0f, 500.0f };
+    const float elapsed = 50.0f * (sSlowing ? sScale : 1.0f);
+    if (!sRage.level) {
+        sRage.recovery = std::max(0.0f, sRage.recovery - elapsed);
+        return;
+    }
+    if (gSaveContext.health <= 0 || PowerLevel(POWER_RAGE) == 0) {
+        StopRage();
+        sRage = {};
+        return;
+    }
+    if (!sControl && (Busy(GET_PLAYER(gPlayState)) || gPlayState->msgCtx.msgMode != MSGMODE_NONE)) {
+        return;
+    }
+    KeepLoop(RAGING, "force/rageloop", 1.0f, 1.0f);
+    if (sRage.age >= sRage.drainAt) {
+        // Keep the fraction of a health point so the same two percent works even at three hearts.
+        sRage.healthRemainder += 2 * gSaveContext.healthCapacity;
+        gSaveContext.health = (s16)std::max(1, gSaveContext.health - sRage.healthRemainder / 100);
+        sRage.healthRemainder %= 100;
+        sRage.drainAt += kInterval[sRage.level];
+    }
+    sRage.age += std::min(elapsed, 50.0f * kSpeedScale[sRage.level - 1]);
+    if (sRage.age >= sRage.duration) {
+        StopRage();
+    }
+}
+
+// Only replace the action routine for aimless wandering. Combat runs on the native AI.
+struct MindTrick {
+    int age = 0, duration = 0, turn = 0;
+    s16 heading = 0;
+};
+std::unordered_map<Actor*, MindTrick> sMinds;
+Actor* sAlly = nullptr;
+
+extern "C" s32 JediMode_MindAffected(Actor* a) {
+    return !sMinds.empty() && sMinds.count(a);
+}
+
+// Only the normal combat variants listed here are recruitable. The two stronger
+// Iron Knuckles resist level 1, and can never consume the ally slot.
+bool MindRecruit(Actor* a) {
+    return a->id == ACTOR_EN_TEST || a->id == ACTOR_EN_ZF || a->id == ACTOR_EN_WF ||
+           (a->id == ACTOR_EN_IK && a->params == 1) || a->id == ACTOR_EN_GOMA;
+}
+
+bool MindAlive(Actor* a) {
+    return a->update && (a->colChkInfo.health || a->id == ACTOR_EN_GE2 || a->id == ACTOR_EN_HEISHI1);
+}
+
+bool MindReady(Actor* a) {
+    if (!a || a->init || !a->draw || !MindAlive(a)) {
+        return false;
+    }
+    if (a->id == ACTOR_EN_GE2) {
+        auto f = ((EnGe2*)a)->actionFunc;
+        return !(a->params & 0xFF) && a->update == EnGe2_Update &&
+               (f == EnGe2_Walk || f == EnGe2_AboutTurn || f == EnGe2_TurnPlayerSpotted);
+    }
+    if (a->id == ACTOR_EN_HEISHI1) {
+        auto f = ((EnHeishi1*)a)->actionFunc;
+        return f == EnHeishi1_Walk || f == EnHeishi1_Wait || f == EnHeishi1_WaitNight;
+    }
+    if (a->category != ACTORCAT_ENEMY) {
+        return false;
+    }
+    // Spear patrols and distant Dodongos can be visible without a lock-on flag.
+    if (a->id == ACTOR_EN_MB) {
+        return a->params != 0 && ((EnMb*)a)->state >= ENMB_STATE_IDLE && GET_PLAYER(gPlayState)->actor.parent != a;
+    }
+    if (a->id != ACTOR_EN_DODONGO && !(a->flags & ACTOR_FLAG_ATTENTION_ENABLED)) {
+        return false;
+    }
+    switch (a->id) {
+        case ACTOR_EN_TEST: {
+            const int state = ((EnTest*)a)->unk_7C8;
+            return state >= 0xA && state != 0xB;
+        }
+        case ACTOR_EN_ZF: {
+            const auto* z = (EnZf*)a;
+            return a->params >= ENZF_TYPE_DINOLFOS && a->params <= ENZF_TYPE_LIZALFOS_MINIBOSS_B &&
+                   z->alpha == 255 && !z->swordSheathed && z->action > ENZF_ACTION_DROP_IN && z->action < ENZF_ACTION_STUNNED;
+        }
+        case ACTOR_EN_IK:
+            return ((EnIk*)a)->unk_2F8 >= 4 && (a->params == 1 ||
+                   ((a->params == 2 || a->params == 3) && PowerLevel(POWER_MIND) >= 2));
+        case ACTOR_EN_WF:
+            return ((EnWf*)a)->action >= WOLFOS_ACTION_WAIT && ((EnWf*)a)->action != WOLFOS_ACTION_STUNNED;
+        case ACTOR_EN_GOMA: {
+            auto* g = (EnGoma*)a;
+            return g->gomaType == ENGOMA_NORMAL && (g->actionFunc == EnGoma_Stand ||
+                   g->actionFunc == EnGoma_ChasePlayer || g->actionFunc == EnGoma_PrepareJump);
+        }
+        case ACTOR_EN_RD: {
+            int state = ((EnRd*)a)->action;
+            return state == 0 || (state >= 2 && state <= 7);
+        }
+        case ACTOR_EN_DH: {
+            auto f = ((EnDh*)a)->actionFunc;
+            return PowerLevel(POWER_MIND) == 3 && (f == EnDh_Walk || f == EnDh_Attack || f == EnDh_Retreat);
+        }
+        case ACTOR_EN_DODOJR:
+            return ((EnDodojr*)a)->actionFunc == EnDodojr_CrawlTowardsTarget;
+        case ACTOR_EN_SKJ:
+            return (a->flags & ACTOR_FLAG_HOSTILE) && !(a->flags & ACTOR_FLAG_FRIENDLY);
+        case ACTOR_EN_SW:
+            return !(a->params & 0xE000); // exclude Gold Skulltulas
+        case ACTOR_EN_OKUTA:
+            return a->params == 0; // never an Octorok's rock
+        case ACTOR_EN_EIYER:
+            return a->params == 0 || a->params == 10; // not the formation's decoys
+        case ACTOR_EN_ST:
+            return a->params >= 0 && a->params <= 2;
+        case ACTOR_EN_DODONGO:
+        case ACTOR_EN_SKB:
+        case ACTOR_EN_TITE:
+        case ACTOR_EN_BW:
+        case ACTOR_EN_FIREFLY:
+        case ACTOR_EN_CROW:
+        case ACTOR_EN_WEIYER:
+        case ACTOR_EN_VM:
+            return true;
+        default:
+            return false; // includes all Bubbles, ghosts, bosses and boss components
+    }
+}
+
+bool ClearSight(Vec3f from, Vec3f to) {
+    Vec3f hit;
+    CollisionPoly* poly = nullptr;
+    s32 bgId = 0;
+    return !BgCheck_EntityLineTest1(&gPlayState->colCtx, &from, &to, &hit, &poly, true, true, true, true, &bgId);
+}
+
+void StartAlliance(Actor* a);
+
+void ForceMindTrick(Player* p) {
+    const int level = PowerLevel(POWER_MIND);
+    if (!level || TooBusy() || sCastHold || sCastWait > 0.0f || sZap || sHealUnlit || sThrow != HELD) {
+        return;
+    }
+    float reach = 2048.0f * kUnit;
+    Actor* a = Target(p);
+    if (a == nullptr) {
+        a = Ahead(p, reach);
+    } else {
+        Vec3f eye = Eyes(p);
+        Vec3f aim = Middle(a);
+        if (Math_Vec3f_DistXYZ(&eye, &aim) > reach || !ClearSight(eye, aim)) {
+            return;
+        }
+    }
+    if (!MindReady(a) || sMinds.count(a) || FindThrown(a) != nullptr) {
+        return;
+    }
+    const bool charm = level == 3 && sAlly == nullptr && MindRecruit(a);
+    const float cost = charm ? 50.0f : 20.0f;
+    if (!SpendForce(cost, cost)) {
+        return;
+    }
+    if (charm) {
+        StartAlliance(a);
+    }
+    static constexpr int seconds[] = { 0, 10, 15, 30 };
+    sMinds[a].duration = (a->id == ACTOR_EN_DH ? 5 : seconds[level]) * 20;
+    Cast(p, "BOTH_MINDTRICK1", false);
+    sCastHold = 20;
+    sCastWait = 1000.0f * (sSlowing ? sScale : 1.0f);
+    PlaySound("force/distract");
+}
+
+// A fight exists only while one ally is active. A null target on a hostile
+// actor means Link, so all the ordinary player interaction paths still apply.
+struct Fight {
+    Actor* target = nullptr;
+    int commitment = 0, recovery = 0;
+    bool hitByLink = false, hitByAlly = false;
+};
+std::unordered_map<Actor*, Fight> sFights;
+std::unordered_map<Actor*, Actor*> sDuelShots;
+Actor* sActing = nullptr;
+Actor* sOpponent = nullptr;
+Player sCombatView{};
+
+bool CanFight(Actor* a, Actor* b) {
+    return b && b != a && b->category == ACTORCAT_ENEMY && b->update && !b->init && b->draw &&
+           b->colChkInfo.health && (b->flags & ACTOR_FLAG_HOSTILE) && !(b->flags & ACTOR_FLAG_FRIENDLY) &&
+           fabsf(b->world.pos.y - a->world.pos.y) < 150.0f;
+}
+
+bool InReach(Actor* a, Actor* b, float range) {
+    return CanFight(a, b) && Actor_WorldDistXZToActor(a, b) <= range && ClearSight(a->focus.pos, b->focus.pos);
+}
+
+Actor* NearestFoe(Actor* a) {
+    Actor* best = nullptr;
+    float distance = 480.0f;
+    for (Actor* other = gPlayState->actorCtx.actorLists[ACTORCAT_ENEMY].head; other; other = other->next) {
+        if ((other->flags & ACTOR_FLAG_ATTENTION_ENABLED) && InReach(a, other, distance)) {
+            best = other;
+            distance = Actor_WorldDistXZToActor(a, other);
+        }
+    }
+    return best;
+}
+
+void StartAlliance(Actor* a) {
+    sAlly = a;
+    sFights[a].target = NearestFoe(a);
+}
+
+void EndAlliance() {
+    sAlly = nullptr;
+    sFights.clear();
+    // Shots already fired may finish travelling but must not switch to Link.
+    for (auto& entry : sDuelShots) {
+        entry.second = nullptr;
+    }
+}
+
+void RemoveCombatant(Actor* a) {
+    sMinds.erase(a);
+    sDuelShots.erase(a);
+    if (a == sAlly) {
+        EndAlliance();
+    } else if (sAlly) {
+        sFights.erase(a);
+        auto it = sFights.find(sAlly);
+        if (it != sFights.end() && it->second.target == a) {
+            it->second.target = nullptr;
+        }
+        for (auto& shot : sDuelShots) {
+            if (shot.second == a) {
+                shot.second = nullptr;
+            }
+        }
+    }
+}
+
+// Record real weapon contacts, including guards. Decide between threats once
+// per world step, after all collisions, never halfway through the attack list.
+extern "C" void JediMode_CombatHit(Collider* attack, Collider* defense) {
+    Actor* a = attack->actor;
+    Actor* b = defense->actor;
+    if (!sAlly || !a || !b || b == sAlly || b->category != ACTORCAT_ENEMY || !b->colChkInfo.health) {
+        return;
+    }
+    if (a == sAlly) {
+        sFights[b].hitByAlly = true;
+    } else if (a->category == ACTORCAT_PLAYER || (attack->atFlags & AT_TYPE_PLAYER)) {
+        auto it = sFights.find(b);
+        if (it != sFights.end()) {
+            it->second.hitByLink = true;
+        }
+    }
+}
+
+void ResumeCombat(Actor* a);
+
+void ChooseOpponents() {
+    if (!sAlly || !sWorldRuns) {
+        return;
+    }
+    Actor* link = &GET_PLAYER(gPlayState)->actor;
+    Fight& ally = sFights[sAlly];
+    // Keep a chosen opponent through jumps and short loss of lock-on.
+    if (!InReach(sAlly, ally.target, 640.0f)) {
+        ally.target = NearestFoe(sAlly);
+        if (ally.target) {
+            ResumeCombat(sAlly);
+        }
+    }
+    for (auto& entry : sFights) {
+        Actor* a = entry.first;
+        Fight& f = entry.second;
+        if (f.recovery) {
+            --f.recovery;
+        }
+        if (a == sAlly) {
+            continue;
+        }
+        if (f.commitment) {
+            --f.commitment;
+        }
+        const bool available = MindAlive(a) && !JediMode_MindAffected(a) && InReach(a, sAlly, 640.0f);
+        if (!available || f.hitByLink) {
+            f.target = nullptr;
+            f.commitment = f.hitByLink ? 40 : 0;
+        } else if (f.hitByAlly) {
+            f.target = sAlly;
+            f.commitment = 40;
+        } else if (!f.commitment) {
+            float toLink = Actor_WorldDistXZToActor(a, link);
+            float toAlly = Actor_WorldDistXZToActor(a, sAlly);
+            // Hysteresis keeps an enemy from spinning when the two are equally close.
+            if (toAlly + 45.0f < toLink || !ClearSight(a->focus.pos, link->focus.pos)) {
+                f.target = sAlly;
+            } else if (toLink + 45.0f < toAlly) {
+                f.target = nullptr;
+            }
+        }
+        f.hitByLink = f.hitByAlly = false;
+    }
+}
+
+Actor* CombatTarget(Actor* a) {
+    if (!sAlly || !a || (a != sAlly && JediMode_MindAffected(a))) {
+        return nullptr;
+    }
+    auto it = sFights.find(a);
+    if (it == sFights.end() || !it->second.target || !it->second.target->update ||
+        !it->second.target->colChkInfo.health) {
+        return nullptr;
+    }
+    return it->second.target;
+}
+
+// Only combat reads opt in to this view. Link, the camera, save data and the
+// player actor list never move. Scripts that actually act on Link use GET_PLAYER.
+extern "C" Player* JediMode_CombatPlayer(PlayState* play) {
+    return sOpponent ? &sCombatView : GET_PLAYER(play);
+}
+
+extern "C" Actor* JediMode_Rival(Actor* actor) {
+    return actor == sActing ? sOpponent : nullptr;
+}
+
+extern "C" s32 JediMode_UpdateDuel(PlayState* play, Actor* a) {
+    if (!sAlly || a->category != ACTORCAT_ENEMY || !a->colChkInfo.health || sActing) {
+        return false;
+    }
+    Actor* foe = CombatTarget(a);
+    if (!foe || GET_PLAYER(play)->actor.parent == a) {
+        return false;
+    }
+    const float xz = a->xzDistToPlayer, y = a->yDistToPlayer, sq = a->xyzDistToPlayerSq;
+    const s16 yaw = a->yawTowardsPlayer;
+    const auto lock = a->isTargeted;
+    a->xzDistToPlayer = Actor_WorldDistXZToActor(a, foe);
+    a->yDistToPlayer = Actor_HeightDiff(a, foe);
+    a->xyzDistToPlayerSq = SQ(a->xzDistToPlayer) + SQ(a->yDistToPlayer);
+    a->yawTowardsPlayer = Actor_WorldYawTowardActor(a, foe);
+    a->isTargeted = CombatTarget(foe) == a;
+
+    auto& view = sCombatView;
+    view.actor.world = foe->world;
+    view.actor.focus = foe->focus;
+    view.actor.shape.rot = foe->shape.rot;
+    view.actor.velocity = foe->velocity;
+    view.actor.speedXZ = view.linearVelocity = foe->speedXZ;
+    view.actor.floorHeight = foe->floorHeight;
+    view.actor.floorPoly = foe->floorPoly;
+    view.actor.bgCheckFlags = foe->bgCheckFlags;
+    view.actor.yDistToWater = foe->yDistToWater;
+    view.yaw = foe->shape.rot.y;
+    view.focusActor = a->isTargeted ? a : nullptr;
+    view.stateFlags1 = a->isTargeted ? PLAYER_STATE1_HOSTILE_LOCK_ON : 0;
+    view.stateFlags2 = 0;
+    view.meleeWeaponState = 0;
+    view.heldItemAction = PLAYER_IA_NONE;
+    // Native dodge, guard and counter decisions read the opponent's actual attack.
+    switch (foe->id) {
+        case ACTOR_EN_TEST: view.meleeWeaponState = ((EnTest*)foe)->meleeWeaponState > 0; break;
+        case ACTOR_EN_ZF: view.meleeWeaponState = ((EnZf*)foe)->action == ENZF_ACTION_SLASH; break;
+        case ACTOR_EN_WF: view.meleeWeaponState = ((EnWf*)foe)->action == WOLFOS_ACTION_SLASH; break;
+        case ACTOR_EN_IK: view.meleeWeaponState = ((EnIk*)foe)->unk_2F8 == 6; break;
+        case ACTOR_EN_GOMA: view.meleeWeaponState = ((EnGoma*)foe)->actionFunc == EnGoma_Jump; break;
+    }
+    sActing = a;
+    sOpponent = foe;
+    a->update(a, play);
+    sOpponent = sActing = nullptr;
+    a->xzDistToPlayer = xz;
+    a->yDistToPlayer = y;
+    a->xyzDistToPlayerSq = sq;
+    a->yawTowardsPlayer = yaw;
+    a->isTargeted = lock;
+    return true;
+}
+
+extern "C" void JediMode_CombatSpawn(Actor* projectile) {
+    if (sOpponent && projectile && (projectile->id == ACTOR_EN_NUTSBALL || projectile->id == ACTOR_EN_SKJNEEDLE ||
+        (projectile->id == ACTOR_EN_OKUTA && (projectile->params & 0xFF) == 0x10))) {
+        sDuelShots[projectile] = sOpponent;
+    }
+}
+
+// Collision receivers keep pointers to the attack until their next update.
+// Preserve stable storage per weapon, including independent joint/triangle data.
+struct DuelWeapon {
+    ColliderQuad blade;
+    ColliderCylinder body;
+    ColliderJntSph joints;
+    ColliderTris tris;
+    std::vector<ColliderJntSphElement> spheres;
+    std::vector<ColliderTrisElement> faces;
+};
+std::unordered_map<Collider*, DuelWeapon> sDuelWeapons;
+std::unordered_map<Actor*, ColliderCylinder> sDuelContact;
+
+// For enemies whose only attack normally grabs or directly hurts Link.
+// Register a short contact attack instead of running a player cutscene on a monster.
+extern "C" void JediMode_CombatContact(PlayState* play, Actor* a, s16 radius, s16 height) {
+    if (!JediMode_Rival(a) || sFights.at(a).recovery) {
+        return;
+    }
+    ColliderCylinder& c = sDuelContact[a];
+    c.base.actor = a;
+    c.base.shape = COLSHAPE_CYLINDER;
+    // No ordinary collision mask if the alliance ends before collision processing.
+    c.base.atFlags = AT_ON;
+    c.info.toucherFlags = TOUCH_ON;
+    c.dim.radius = radius;
+    c.dim.height = height;
+    Collider_UpdateCylinder(a, &c);
+    CollisionCheck_SetAT(play, &play->colChkCtx, &c.base);
+}
+
+extern "C" Collider* JediMode_CombatAttack(Collider* attack, Actor** only) {
+    Actor* a = attack->actor;
+    if (!a || (!sAlly && sDuelShots.empty() && sMinds.empty())) {
+        return attack;
+    }
+    auto shot = sDuelShots.find(a);
+    Actor* foe = shot == sDuelShots.end() ? CombatTarget(a) : shot->second;
+    if (!foe) {
+        return (JediMode_MindAffected(a) || shot != sDuelShots.end()) ? nullptr : attack;
+    }
+    // Larvae register an attack cylinder even while standing. Only the jump hurts.
+    if (!foe->update || !foe->colChkInfo.health || !ClearSight(a->focus.pos, foe->focus.pos) ||
+        (shot == sDuelShots.end() && sFights.at(a).recovery) ||
+        (a->id == ACTOR_EN_GOMA && ((EnGoma*)a)->actionFunc != EnGoma_Jump)) {
+        return nullptr;
+    }
+    auto arm = [](ColliderInfo& info) {
+        info.toucher.dmgFlags = DMG_SLASH_MASTER;
+        info.toucher.damage = 2;
+        info.toucher.effect = 0;
+    };
+    auto& w = sDuelWeapons[attack];
+    Collider* result;
+    switch (attack->shape) {
+        case COLSHAPE_QUAD:
+            w.blade = *(ColliderQuad*)attack;
+            arm(w.blade.info);
+            result = &w.blade.base;
+            break;
+        case COLSHAPE_CYLINDER:
+            w.body = *(ColliderCylinder*)attack;
+            arm(w.body.info);
+            result = &w.body.base;
+            break;
+        case COLSHAPE_JNTSPH:
+            w.joints = *(ColliderJntSph*)attack;
+            if (w.joints.count <= 0 || !w.joints.elements) return nullptr;
+            w.spheres.assign(w.joints.elements, w.joints.elements + w.joints.count);
+            for (auto& e : w.spheres) arm(e.info);
+            w.joints.elements = w.spheres.data();
+            result = &w.joints.base;
+            break;
+        case COLSHAPE_TRIS:
+            w.tris = *(ColliderTris*)attack;
+            if (w.tris.count <= 0 || !w.tris.elements) return nullptr;
+            w.faces.assign(w.tris.elements, w.tris.elements + w.tris.count);
+            for (auto& e : w.faces) arm(e.info);
+            w.tris.elements = w.faces.data();
+            result = &w.tris.base;
+            break;
+        default:
+            return nullptr;
+    }
+    *only = foe;
+    result->atFlags = AT_ON | AT_TYPE_PLAYER;
+    result->at = nullptr;
+    return result;
+}
+
+extern "C" void JediMode_CombatResult(Collider* weapon, Collider* result, Actor* foe) {
+    const int flags = result->atFlags & (AT_HIT | AT_BOUNCED);
+    if (!flags) return;
+    // A real hit or blocked swing must drive the attacker's own recovery AI.
+    weapon->at = foe;
+    weapon->atFlags |= flags;
+    auto it = sFights.find(weapon->actor);
+    if (it != sFights.end()) {
+        it->second.recovery = 10;
+    }
+}
+
+
+
+void MindIdle(EnWf* w) {
+    w->slashStatus = 0;
+    EnWf_SetupWait(w);
+}
+
+void MindIdle(EnIk* k) {
+    k->unk_2FE = 0;
+    k->axeCollider.base.atFlags &= ~AT_HIT;
+    func_80A7489C(k);
+}
+
+void MindIdle(EnTest* st) {
+    st->meleeWeaponState = 0;
+    st->unk_7DE = 0;
+    EnTest_SetupIdle(st);
+}
+
+void MindIdle(EnZf* z) {
+    func_80B45384(z); // EnZf's standing combat idle
+}
+
+bool MindStep(Actor* a, s16 yaw) {
+    Vec3f foot = a->world.pos;
+    foot.x += Math_SinS(yaw) * 32.0f;
+    foot.z += Math_CosS(yaw) * 32.0f;
+    foot.y += 20.0f;
+    CollisionPoly* floor = nullptr;
+    s32 bg = 0;
+    float height = BgCheck_EntityRaycastFloor4(&gPlayState->colCtx, &floor, &bg, a, &foot);
+    return floor && fabsf(height - a->world.pos.y) < 18.0f;
+}
+
+// Shared wandering uses a floor probe before each step. These actors still run
+// their own animation, physics, damage, stun, death and room-clear logic.
+void MindHeading(Actor* a, MindTrick& m) {
+    if (--m.turn <= 0 || (a->bgCheckFlags & BGCHECKFLAG_WALL)) {
+        m.heading = (s16)((a->bgCheckFlags & BGCHECKFLAG_WALL ? a->wallYaw : a->shape.rot.y + 0x8000) +
+                          (int)Between(-0x5800, 0x5800));
+        m.turn = (int)Between(20, 52);
+    }
+}
+
+extern "C" void JediMode_MindWander(Actor* a, f32 speed) {
+    auto& m = sMinds.at(a);
+    MindHeading(a, m);
+    Math_SmoothStepToS(&a->shape.rot.y, m.heading, 3, 0x700, 0x100);
+    a->world.rot.y = a->shape.rot.y;
+    if (!MindStep(a, a->world.rot.y)) {
+        speed = 0.0f;
+        m.turn = 0;
+    }
+    a->speedXZ = speed;
+}
+
+void MindLarva(EnGoma* g, PlayState*) {
+    JediMode_MindWander(&g->actor, 2.0f);
+    SkelAnime_Update(&g->skelanime);
+}
+
+template <class Enemy> void MindAction(Enemy* enemy, PlayState*) {
+    JediMode_MindWander(&enemy->actor, 1.5f);
+    enemy->skelAnime.playSpeed = enemy->actor.speedXZ * 0.42f;
+    SkelAnime_Update(&enemy->skelAnime);
+}
+
+template <class Enemy> void MindWalk(Enemy* enemy, const char* walk) {
+    if (enemy->actionFunc != MindAction<Enemy>) {
+        MindIdle(enemy);
+        Animation_MorphToLoop(&enemy->skelAnime, (AnimationHeader*)walk, -4.0f);
+        enemy->actionFunc = MindAction<Enemy>;
+    }
+}
+
+// Release only actions installed by wandering. Never reset a native attack,
+// jump, stun, damage, tag-team transition or death just to change its target.
+void ResumeCombat(Actor* a) {
+    if (a->id == ACTOR_EN_TEST && ((EnTest*)a)->actionFunc == MindAction<EnTest>) {
+        MindIdle((EnTest*)a);
+    } else if (a->id == ACTOR_EN_ZF && ((EnZf*)a)->actionFunc == MindAction<EnZf>) {
+        MindIdle((EnZf*)a);
+    } else if (a->id == ACTOR_EN_WF && ((EnWf*)a)->actionFunc == MindAction<EnWf>) {
+        MindIdle((EnWf*)a);
+    } else if (a->id == ACTOR_EN_IK && ((EnIk*)a)->actionFunc == MindAction<EnIk>) {
+        MindIdle((EnIk*)a);
+    } else if (a->id == ACTOR_EN_GOMA && ((EnGoma*)a)->actionFunc == MindLarva) {
+        EnGoma_SetupChasePlayer((EnGoma*)a);
+    }
+}
+
+void UpdateMinds() {
+    for (auto it = sMinds.begin(); it != sMinds.end();) {
+        Actor* a = it->first;
+        auto& m = it->second;
+        if (sWorldRuns) {
+            ++m.age;
+        }
+        if (MindAlive(a) && sActive && PowerLevel(POWER_MIND) && m.age < m.duration) {
+            ++it;
+            continue;
+        }
+        if (a->update) {
+            ResumeCombat(a);
+        }
+        if (a->update && a->id == ACTOR_EN_SKJ && a->colChkInfo.health) {
+            a->speedXZ = 0.0f;
+        }
+        if (sAlly == a) {
+            EndAlliance();
+        }
+        it = sMinds.erase(it);
+    }
+    ChooseOpponents();
+}
+
+// Grip motion is in the victim's local frame. Distances are fractions of one arm's reach.
+enum class GripKind { None, Laugh, Rattle, Limp, Paw, Claw, Blades, Guard };
+
+GripKind GripReaction(s16 id, int level) {
+    if (level < 1 || level > 3) {
+        return GripKind::None;
+    }
+    switch (id) {
+        case ACTOR_EN_TEST:
+            return level >= 2 ? GripKind::Laugh : GripKind::None;
+        case ACTOR_EN_SKB:
+            return level >= 2 ? GripKind::Rattle : GripKind::None;
+        case ACTOR_EN_RD:
+            return GripKind::Limp;
+        case ACTOR_EN_WF:
+            return GripKind::Paw;
+        case ACTOR_EN_ZF:
+            return GripKind::Claw;
+        case ACTOR_EN_GELDB:
+            return level == 3 ? GripKind::Blades : GripKind::None;
+        case ACTOR_EN_GE2:
+            return GripKind::Guard;
+        default:
+            return GripKind::None;
+    }
+}
+
+bool GripSkeleton(GripKind kind) {
+    return kind == GripKind::Laugh || kind == GripKind::Rattle;
+}
+
+int GripHalfUnits(GripKind kind, int level) {
+    if (level < 2 || level > 3 || GripSkeleton(kind) || kind == GripKind::Guard || kind == GripKind::None) {
+        return 0;
+    }
+    return 1;
+}
+
+struct GripMotion {
+    float chest, lean, nod, shake, jaw;
+    float knee[2];
+    Vec3f wrist[2], blade[2];
+};
+
+// Deliberately uneven attacks. Key times are 20 Hz simulation ticks.
+// Each side is expressed outward from its own shoulder, then mirrored for the right arm.
+void GripFlurry(GripMotion& m, float t) {
+    struct Cut {
+        Vec3f hand, edge;
+    };
+    constexpr Cut high = { { 0.41f, 0.71f, 0.19f }, { 0.33f, 0.95f, -0.21f } };
+    constexpr Cut hook = { { -0.55f, -0.28f, 0.71f }, { -0.88f, -0.56f, 0.37f } };
+    constexpr Cut wide = { { 0.82f, 0.04f, 0.28f }, { 0.83f, 0.28f, 0.58f } };
+    constexpr Cut low = { { 0.48f, -0.63f, 0.31f }, { 0.55f, -0.79f, 0.28f } };
+    constexpr Cut thrust = { { -0.07f, 0.03f, 0.98f }, { -0.16f, 0.03f, 1.0f } };
+    constexpr Cut guard = { { 0.14f, -0.28f, 0.42f }, { -0.25f, 0.68f, 0.84f } };
+    constexpr Cut chop = { { -0.04f, -0.67f, 0.66f }, { -0.15f, -0.88f, 0.47f } };
+    constexpr Cut backhand = { { 0.69f, 0.49f, 0.47f }, { 0.98f, 0.43f, 0.23f } };
+    constexpr Cut cross = { { -0.58f, 0.13f, 0.69f }, { -0.94f, 0.23f, 0.39f } };
+    struct Beat {
+        float frame;
+        Cut arm[2];
+        float tilt, lean;
+    };
+    static constexpr Beat beats[] = {
+        { 0, { guard, low }, -18, -4 },    { 5, { high, wide }, -21, 12 },    { 8, { thrust, wide }, 0, 3 },
+        { 10, { hook, wide }, 5, -13 },    { 13, { low, high }, -17, -15 },   { 16, { low, thrust }, -2, 1 },
+        { 18, { wide, chop }, 7, 13 },     { 21, { cross, low }, 2, -8 },     { 25, { backhand, guard }, -16, 9 },
+        { 28, { wide, thrust }, 4, 11 },   { 31, { guard, guard }, -20, -3 }, { 34, { thrust, low }, 3, -11 },
+        { 36, { guard, wide }, -10, 0 },   { 40, { high, high }, -23, -5 },   { 43, { thrust, high }, -4, 4 },
+        { 45, { chop, thrust }, 8, 11 },   { 47, { low, hook }, 9, 6 },       { 52, { wide, backhand }, -15, -8 },
+        { 56, { guard, cross }, 1, 9 },    { 59, { low, wide }, -9, -8 },     { 62, { high, guard }, -17, 7 },
+        { 67, { high, low }, -20, 13 },    { 70, { thrust, wide }, 4, -2 },   { 72, { hook, wide }, 3, -14 },
+        { 75, { backhand, low }, -10, 8 }, { 78, { wide, thrust }, 3, 11 },   { 80, { guard, low }, -18, -4 }
+    };
+    const float frame = fmodf(t * 20.0f, 80.0f);
+    int k = 1;
+    while (beats[k].frame < frame)
+        ++k;
+    const Beat &a = beats[k - 1], &b = beats[k];
+    const float f = (frame - a.frame) / (b.frame - a.frame);
+    const float w = f * f * (3.0f - 2.0f * f);
+    auto mix = [w](Vec3f a, Vec3f b) { return Add(a, Add(b, a, -1.0f), w); };
+    // Let the blades travel in broad arcs between two bursts of directed cuts.
+    const float cycle = fmodf(frame + 1.0f, 40.0f);
+    const float arc = std::clamp(std::min(cycle / 6.0f, (23.0f - cycle) / 6.0f), 0.0f, 1.0f);
+    const float flow = 0.16f + 0.84f * arc * arc * (3.0f - 2.0f * arc);
+    const float spin = frame * (6.2831853f / 80.0f);
+    m.chest = a.tilt + (b.tilt - a.tilt) * w;
+    m.lean = a.lean + (b.lean - a.lean) * w;
+    m.chest += (-12.0f + 6.5f * sinf(6.0f * spin) - m.chest) * flow;
+    m.lean += (10.0f * sinf(5.0f * spin) - m.lean) * flow;
+    for (int i = 0; i < 2; ++i) {
+        m.wrist[i] = mix(a.arm[i].hand, b.arm[i].hand);
+        m.blade[i] = mix(a.arm[i].edge, b.arm[i].edge);
+        const float phase = spin * 6.0f + (i ? 2.65f : -0.32f) + (i ? 0.48f : -0.39f) * sinf(3.0f * spin);
+        const float wind = cosf(phase);
+        const Vec3f sweep = { 0.12f + 0.57f * wind, 0.51f * sinf(phase) - 0.08f, 0.66f - 0.18f * wind };
+        const Vec3f edge = { 0.2f + 0.91f * cosf(phase - 0.48f), 0.95f * sinf(phase - 0.48f), 0.58f - 0.35f * wind };
+        m.wrist[i] = Add(m.wrist[i], Add(sweep, m.wrist[i], -1.0f), flow);
+        m.blade[i] = Add(m.blade[i], Add(edge, m.blade[i], -1.0f), flow);
+        // Push the low part of each sweep forward so the hilt clears the thigh.
+        const float lowReach = std::clamp((-m.wrist[i].y - 0.12f) * 2.3f, 0.0f, 1.0f);
+        m.wrist[i].z += 0.22f * lowReach;
+        m.wrist[i].y += (i ? 0.16f : 0.18f) * lowReach;
+        m.blade[i].z += 0.18f * lowReach;
+        // With the fist turned forward, leave space for the curved guard on the return.
+        Vec3f& h = m.wrist[i];
+        // Arc the left hilt above the raised knee as the jab comes back.
+        if (i) {
+            const float lift = std::max(0.0f, 1.0f - fabsf(frame - 31.5f) / 4.0f);
+            h.y += 0.18f * lift * lift * (3.0f - 2.0f * lift);
+        }
+        const float clearance = 0.91f - 0.43f * std::max(0.0f, h.x);
+        h.z = std::max(h.z, std::min(clearance, sqrtf(std::max(0.0f, 0.965f - h.x * h.x - h.y * h.y))));
+        if (!i) {
+            m.wrist[i].x *= -1.0f;
+            m.blade[i].x *= -1.0f;
+        }
+    }
+}
+
+GripMotion SampleGrip(GripKind kind, float t, bool raised) {
+    GripMotion m{};
+    const float breath = sinf(4.2f * t), sway = sinf(3.1f * t);
+    const float startled = expf(-6.0f * t);
+    const float rattle = sinf(32.0f * t) * (0.73f + 0.27f * sinf(7.2f * t));
+
+    m.chest = -9.0f + 3.0f * breath;
+    m.lean = 4.0f * sway;
+    m.nod = -13.0f - 12.0f * startled + 5.0f * sinf(t * 10.0f);
+    m.shake = 8.0f * sinf(8.0f * t);
+    if (kind == GripKind::Limp) {
+        m.chest = (raised ? 8.0f : 3.0f) + 1.5f * breath;
+        m.lean = 3.0f + 2.0f * sway;
+        m.nod = (raised ? 10.0f : 5.0f) + 3.0f * sinf(3.0f * t - 0.6f);
+        m.shake = 4.0f * sway;
+    } else if (kind == GripKind::Laugh) {
+        // NA_SE_EN_STAL_WARAU starts on tick 2 of 40. Follow the recorded bursts and their decay.
+        static constexpr float open[40] = { 0,    0,    .08f, .37f, .56f, .86f, 1,    .44f, .12f, 0,
+                                            .04f, .36f, .78f, .73f, .18f, 0,    .09f, .42f, .59f, .34f,
+                                            .05f, 0,    .11f, .41f, .45f, .11f, 0,    .07f, .28f, .19f,
+                                            .04f, 0,    0,    0,    0,    0,    0,    0,    0,    0 };
+        const int tick = (int)lroundf(t / kTick) % 40;
+        const float laugh = 0.25f * open[(tick + 39) % 40] + 0.5f * open[tick] + 0.25f * open[(tick + 1) % 40];
+        m.jaw = -4.0f + 19.0f * open[tick];
+        m.chest = -8.0f - 5.0f * laugh;
+        m.nod = -12.0f - 15.0f * laugh;
+        m.shake = 8.0f * sway;
+    } else if (kind == GripKind::Rattle) {
+        m.chest = 6.0f * rattle;
+        m.lean = 7.0f * rattle;
+        m.nod = 11.0f * rattle;
+        m.shake = 12.0f * sinf(t * 27.0f);
+    } else if (kind == GripKind::Blades) {
+        GripFlurry(m, t);
+        m.nod = -11.0f - 19.0f * startled - 0.6f * m.chest;
+        m.shake = 6.0f * sinf(12.0f * t);
+    }
+    for (int i = 0; i < 2; ++i) {
+        const float sign = i ? 1.0f : -1.0f;
+        const float base = t * (i ? 12.0f : 11.3f) + i * 2.8f + 0.35f * sinf(5.0f * t);
+        const float pull = 0.5f + 0.5f * sinf(base);
+        m.knee[i] = !raised                  ? 0.0f
+                    : kind == GripKind::Limp ? 6.0f + sign * 3.0f * sway
+                                             : 16.0f + 13.0f * sinf(base * 0.65f);
+        if (kind == GripKind::Paw || (kind == GripKind::Claw && i == 1)) {
+            // Draw the paw up, rake down, then lift it clear on the way back.
+            const float lift = std::max(0.0f, cosf(base));
+            if (kind == GripKind::Paw) {
+                m.wrist[i] = { sign * (0.33f + lift * 0.13f), -0.55f + pull * 0.34f, 0.27f + 0.18f * lift };
+                m.blade[i] = { -sign * 0.58f, 0.84f - 0.52f * pull, -0.46f };
+            } else {
+                m.wrist[i] = { sign * (0.20f + lift * 0.10f), -0.53f + pull * 0.26f, 0.24f + 0.11f * lift };
+                m.blade[i] = { -sign * 0.47f, 0.78f, -0.45f };
+            }
+        } else if (kind == GripKind::Blades) {
+            continue;
+        } else if (kind == GripKind::Limp) {
+            m.wrist[i] = { sign * 0.12f + 0.07f * sinf(3.1f * t - 0.7f), -0.98f, 0.07f + 0.08f * breath };
+        } else {
+            const float jiggle = kind == GripKind::Rattle ? 0.13f * rattle : 0.035f * breath;
+            m.wrist[i] = { sign * (0.38f + jiggle), -0.61f + jiggle, 0.54f };
+        }
+    }
+    return m;
+}
+
+// Solve in model space so long forearms and short upper arms stay connected during a reach.
+Vec3f GripElbow(Vec3f reach, Vec3f pole, float upper, float lower) {
+    const Vec3f dir = Scaled(reach, 1.0f);
+    const float length = std::clamp(sqrtf(Dot(reach, reach)), fabsf(upper - lower) + 0.001f, upper + lower - 0.001f);
+    const float along = (upper * upper + length * length - lower * lower) * 0.5f / length;
+    const float out = sqrtf(std::max(0.0f, upper * upper - along * along));
+    return Add(Scaled(dir, along), Scaled(Add(pole, dir, -Dot(pole, dir)), out));
+}
+
+struct GripRig {
+    SkelAnime* skel;
+    const char* stand;
+    int torso, head;
+    int arms[2][3], legs[2][2];
+};
+
+GripRig GripRigFor(Actor* a) {
+    switch (a->id) {
+        case ACTOR_EN_ZF:
+            return { &((EnZf*)a)->skelAnime,
+                     gZfCryingAnim,
+                     ENZF_LIMB_UPPER_BODY_ROOT,
+                     ENZF_LIMB_HEAD_ROOT,
+                     { { ENZF_LIMB_RIGHT_UPPER_ARM_ROOT, ENZF_LIMB_RIGHT_FOREARM_ROOT, ENZF_LIMB_SWORD_ROOT },
+                       { ENZF_LIMB_LEFT_UPPER_ARM_ROOT, ENZF_LIMB_LEFT_FOREARM_ROOT, ENZF_LIMB_LEFT_HAND_ROOT } },
+                     { { ENZF_LIMB_RIGHT_THIGH_ROOT, ENZF_LIMB_RIGHT_SHIN_ROOT },
+                       { ENZF_LIMB_LEFT_THIGH_ROOT, ENZF_LIMB_LEFT_SHIN_ROOT } } };
+        case ACTOR_EN_WF:
+            return { &((EnWf*)a)->skelAnime,
+                     gWolfosWaitingAnim,
+                     WOLFOS_LIMB_THORAX,
+                     WOLFOS_LIMB_HEAD_ROOT,
+                     { { WOLFOS_LIMB_FRONT_RIGHT_UPPER_LEG, WOLFOS_LIMB_FRONT_RIGHT_LOWER_LEG,
+                         WOLFOS_LIMB_FRONT_RIGHT_CLAW },
+                       { WOLFOS_LIMB_FRONT_LEFT_UPPER_LEG, WOLFOS_LIMB_FRONT_LEFT_LOWER_LEG,
+                         WOLFOS_LIMB_FRONT_LEFT_CLAW } },
+                     { { WOLFOS_LIMB_BACK_RIGHT_THIGH, WOLFOS_LIMB_BACK_RIGHT_SHIN },
+                       { WOLFOS_LIMB_BACK_LEFT_THIGH, WOLFOS_LIMB_BACK_LEFT_SHIN } } };
+        case ACTOR_EN_RD:
+            return { &((EnRd*)a)->skelAnime, gGibdoRedeadIdleAnim, 12, 23, {}, {} };
+        case ACTOR_EN_GELDB:
+            return { &((EnGeldB*)a)->skelAnime,
+                     gGerudoRedNeutralAnim,
+                     GELDB_LIMB_TORSO,
+                     GELDB_LIMB_NECK,
+                     { { GELDB_LIMB_R_UPPER_ARM, GELDB_LIMB_R_FOREARM, GELDB_LIMB_R_WRIST },
+                       { GELDB_LIMB_L_UPPER_ARM, GELDB_LIMB_L_FOREARM, GELDB_LIMB_L_WRIST } },
+                     { { GELDB_LIMB_R_THIGH, GELDB_LIMB_R_SHIN }, { GELDB_LIMB_L_THIGH, GELDB_LIMB_L_SHIN } } };
+        case ACTOR_EN_TEST:
+            return { &((EnTest*)a)->skelAnime,
+                     gStalfosMiddleGuardAnim,
+                     STALFOS_LIMB_UPPERBODY_ROOT,
+                     STALFOS_LIMB_HEAD_ROOT,
+                     {},
+                     { { STALFOS_LIMB_THIGH_R_ROOT, STALFOS_LIMB_LOWERLEG_R_ROOT },
+                       { STALFOS_LIMB_THIGH_L_ROOT, STALFOS_LIMB_LOWERLEG_L_ROOT } } };
+        case ACTOR_EN_SKB:
+            return { &((EnSkb*)a)->skelAnime, gStalchildWalkingAnim, 1, 11, {}, {} };
+        default:
+            return {};
+    }
+}
+
+struct ForceHold {
+    Actor* target = nullptr;
+    GripKind kind = GripKind::None;
+    int level = 0, age = 0, nextDamage = 20;
+    u32 culling = 0;
+    Vec3f anchor{}, velocity{}, neck{};
+    GripRig rig{};
+    Vec3s entry[64]{}, neutral[64]{};
+    int parent[64]{};
+    Quat handFrame[2]{};
+};
+ForceHold sGrip;
+
+// Four 20 Hz poses cover the lifetime of Academy's 120 ms hand and neck puffs.
+struct GripSource {
+    Vec3f hand, neck;
+    float neckUnit;
+    u32 frame;
+    bool valid;
+};
+GripSource sGripTrail[4]{};
+
+// Native enemy HP is integral. Keep unpaid halves with the actor across releases.
+std::unordered_set<Actor*> sGripHalf;
+
+struct GripSounds {
+    u16 pickup, hurt;
+};
+
+GripSounds GripVoice(GripKind kind) {
+    switch (kind) {
+        case GripKind::Paw:
+            return { NA_SE_EN_WOLFOS_APPEAR, NA_SE_EN_WOLFOS_DAMAGE };
+        case GripKind::Claw:
+            return { NA_SE_EN_RIZA_CRY, NA_SE_EN_RIZA_DAMAGE };
+        case GripKind::Limp:
+            return { NA_SE_EN_REDEAD_ATTACK, NA_SE_EN_REDEAD_DAMAGE };
+        case GripKind::Blades:
+            return { NA_SE_EN_GERUDOFT_BREATH, NA_SE_EN_GERUDOFT_DAMAGE };
+        case GripKind::Laugh:
+            return { NA_SE_EN_STAL_WARAU, 0 };
+        case GripKind::Rattle:
+            return { NA_SE_EN_STALKID_WALK, 0 };
+        default:
+            return {};
+    }
+}
+
+void PlayGripSound(Actor* a, bool hurt) {
+    if (sGrip.level < 2) {
+        return;
+    }
+    const auto voice = GripVoice(sGrip.kind);
+    if (sGrip.kind == GripKind::Rattle) {
+        // The walking clack has no weapon swing. The mixer retains pointers to pitch and gain.
+        static constexpr int beats[] = { 0, 3, 6, 10 };
+        static float pitch[] = { 1.0f, 1.08f, 0.955f, 1.04f };
+        static float gain[] = { 1.0f, 0.72f, 0.88f, 0.65f };
+        if (!sGrip.age) {
+            Audio_StopSfxByPosAndId(&a->projectedPos, NA_SE_EN_STALKID_ATTACK);
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (sGrip.age % 14 == beats[i]) {
+                Audio_StopSfxByPosAndId(&a->projectedPos, voice.pickup);
+                Audio_PlaySfxGeneral(voice.pickup, &a->projectedPos, 4, &pitch[i], &gain[i], &gSfxDefaultReverb);
+            }
+        }
+    } else if (sGrip.kind == GripKind::Laugh) {
+        if (sGrip.age % 40 == 2) {
+            Audio_PlayActorSound2(a, voice.pickup);
+        }
+    } else if (voice.hurt && (hurt || !sGrip.age)) {
+        Audio_StopSfxByPosAndId(&a->projectedPos, voice.pickup);
+        Audio_StopSfxByPosAndId(&a->projectedPos, voice.hurt);
+        Audio_PlayActorSound2(a, hurt ? voice.hurt : voice.pickup);
+    }
+}
+
+// Match the game's ZYX limb rotations, including the helper joints on reptile skeletons.
+struct GripJoints {
+    Vec3f pos[64]{};
+    Quat rot[64]{ { 1, 0, 0, 0 } };
+
+    void Read() {
+        const SkelAnime& skel = *sGrip.rig.skel;
+        for (int i = 1; i < skel.limbCount; ++i) {
+            const int p = sGrip.parent[i];
+            const Vec3s j = ((StandardLimb*)skel.skeleton[i - 1])->jointPos;
+            const Vec3s v = skel.jointTable[i];
+            const s16 r[] = { v.x, v.y, v.z };
+            rot[i] = Mul(rot[p], FromEuler(r));
+            pos[i] = Add(pos[p], Rotated(rot[p], { (float)j.x, (float)j.y, (float)j.z }));
+        }
+    }
+
+    void TurnJoint(int i, Quat q) {
+        if (!i) {
+            return;
+        }
+        sGrip.rig.skel->jointTable[i] = ToEuler(Mul(Back(rot[sGrip.parent[i]]), Mul(q, rot[i])));
+    }
+
+    void Tilt(int i, float x, float y, float z) {
+        constexpr float unit = 32768.0f / 180.0f;
+        const s16 r[] = { (s16)(x * unit), (s16)(y * unit), (s16)(z * unit) };
+        TurnJoint(i, FromEuler(r));
+    }
+
+    // Aim the bone in model space first, then turn about its own length.
+    // This lets a crouched thigh straighten without carrying its old roll into the boot.
+    void Point(int joint, int tip, Vec3f direction, float toe = 0.0f) {
+        if (!joint || joint >= sGrip.rig.skel->limbCount || tip >= sGrip.rig.skel->limbCount)
+            return;
+        const Vec3f along = tip ? Add(pos[tip], pos[joint], -1.0f) : Rotated(rot[joint], { 1, 0, 0 });
+        if (Dot(along, along) < 0.01f)
+            return;
+        const Vec3f dir = Scaled(direction, 1.0f);
+        const Quat aim = Arc(along, dir);
+        const Vec3f oldSide = Rotated(Mul(aim, rot[joint]), { 0, 0, 1 });
+        const Vec3f side = { 1, 0, -toe };
+        const Quat roll = Arc(Add(oldSide, dir, -Dot(oldSide, dir)), Add(side, dir, -Dot(side, dir)));
+        TurnJoint(joint, Mul(roll, aim));
+        Read();
+    }
+
+    void SuspendTorso(float t) {
+        const auto& rig = sGrip.rig;
+        const float sway = 0.042f * sinf(3.1f * t);
+        if (sGrip.kind == GripKind::Paw) {
+            // Wolfos has a long, normally horizontal thorax. Lift it through the shoulders.
+            Point(rig.torso, rig.head, { sway, 1.0f, 0.19f + 0.04f * sinf(3.7f * t) });
+            Tilt(rig.head, -12.0f + 5.0f * sinf(9.0f * t), 6.0f * sinf(8.0f * t), 0.0f);
+        } else if (sGrip.kind == GripKind::Claw) {
+            Point(ENZF_LIMB_BODY_ROOT, rig.torso, { sway, 1.0f, 0.02f });
+            // Keep the tail behind the hips and the scabbard outside the left thigh.
+            Point(ENZF_LIMB_TAIL_BASE_ROOT, ENZF_LIMB_TAIL_TIP_ROOT, { 0, 0.08f, -1.0f });
+            Point(ENZF_LIMB_TAIL_TIP_ROOT, 0, { sway, 0.38f, -1.0f });
+            Point(ENZF_LIMB_SCABBARD_ROOT, 0, { 0.75f, -0.5f, -0.91f });
+            Point(rig.torso, ENZF_LIMB_NECK_ROOT, { sway, 1.0f, 0.10f });
+            Point(ENZF_LIMB_NECK_ROOT, rig.head, { 0, 1.0f, 0.17f + 0.05f * sinf(4.8f * t) });
+            Point(rig.head, 0, { 0.12f * sinf(6.4f * t), 0.54f + 0.08f * sinf(9.6f * t), 1.0f });
+        } else if (sGrip.kind == GripKind::Limp) {
+            Point(13, 14, { sway, 1.0f, -0.04f });
+            Point(14, rig.head, { sway, 1.0f, 0.02f });
+            Tilt(rig.head, -47.0f + 2.5f * sinf(3.5f * t), 2.5f * sinf(3.0f * t), 0.0f);
+        }
+        Read();
+    }
+
+    void HangLeg(int side, float t) {
+        const auto kind = sGrip.kind;
+        const int thigh = sGrip.rig.legs[side][0], shin = sGrip.rig.legs[side][1];
+        const int ankle = shin + 1;
+        const float sign = side ? 1.0f : -1.0f;
+        const float swing = 0.065f * sinf(3.6f * t + sign * 0.8f);
+        const float outward = sign * (kind == GripKind::Claw ? 0.16f : 0.095f);
+        const float toe = sign * (kind == GripKind::Laugh ? 0.35f : 0.19f);
+        if (kind == GripKind::Paw) {
+            Point(thigh, shin, { outward, -1.0f, 0.34f + swing }, toe);
+            Point(shin, ankle, { outward * .4f, -1.0f, -0.34f + swing }, toe);
+            Point(ankle, ankle + 1, { 0, -1.0f, 0.16f + swing }, toe);
+            Point(ankle + 1, 0, { toe, -0.64f, 0.72f }, toe);
+        } else {
+            Point(thigh, shin, { outward, -1.0f, 0.075f + swing }, toe);
+            Point(shin, ankle, { outward * 0.25f, -1.0f, -0.13f + swing }, toe);
+            const int foot = kind == GripKind::Laugh ? ankle + 2 : ankle;
+            Point(foot, 0, { toe, -0.58f + swing, 0.77f }, toe);
+        }
+    }
+
+    void Arm(int side, const GripMotion& m) {
+        const auto& rig = sGrip.rig;
+        const auto& arm = rig.arms[side];
+        const int shoulder = arm[0], elbow = arm[1], wrist = arm[2];
+        if (!shoulder || !elbow || !wrist) {
+            return;
+        }
+        Vec3f one = Add(pos[elbow], pos[shoulder], -1.0f), two = Add(pos[wrist], pos[elbow], -1.0f);
+        const float upper = sqrtf(Dot(one, one)), lower = sqrtf(Dot(two, two));
+        if (upper < 1.0f || lower < 1.0f) {
+            return;
+        }
+        const bool paw = sGrip.kind == GripKind::Paw || (sGrip.kind == GripKind::Claw && side == 1);
+        const float sign = pos[shoulder].x >= pos[rig.head].x ? 1.0f : -1.0f;
+        Vec3f offset = m.wrist[side];
+        offset.x *= side ? sign : -sign;
+        const Vec3f goal = Add(paw ? pos[rig.head] : pos[shoulder], offset, upper + lower);
+        const Vec3f reach = Add(goal, pos[shoulder], -1.0f);
+        const Vec3f pole = { sign * (paw ? 0.8f : 0.5f), -1.0f, paw ? 0.55f : -0.5f };
+        const Vec3f bend = GripElbow(reach, pole, upper, lower);
+        const Quat fore = Mul(Arc(two, Add(reach, bend, -1.0f)), rot[elbow]);
+        TurnJoint(shoulder, Arc(one, bend));
+        Read();
+        TurnJoint(elbow, Mul(fore, Back(rot[elbow])));
+        if (paw) {
+            Read();
+            Vec3f dir = m.blade[side];
+            dir.x *= side ? sign : -sign;
+            const Vec3f axis = sGrip.kind == GripKind::Paw ? Vec3f{ 1, 0.5f, 0 } : Vec3f{ 1, 0, 0 };
+            TurnJoint(wrist, Arc(Rotated(rot[wrist], axis), dir));
+        } else if (sGrip.kind == GripKind::Blades) {
+            Read();
+            const int blade = side ? GELDB_LIMB_L_SWORD : GELDB_LIMB_R_SWORD;
+            Vec3f dir = m.blade[side];
+            dir.x *= side ? sign : -sign;
+            // X runs from the wrist into the fist. The blade points down local Y.
+            // Keep its aim and roll the grip around the hilt to face away from the elbow.
+            const Vec3f aim = Scaled(dir, 1.0f);
+            const Vec3f forearm = Scaled(Add(pos[wrist], pos[elbow], -1.0f), 1.0f);
+            auto& last = sGrip.handFrame[side];
+            const bool first = (last.w == 0 && last.x == 0 && last.y == 0 && last.z == 0);
+            const Quat start = first ? rot[blade] : last;
+            const Quat aligned = Mul(Arc(Rotated(start, { 0, -1, 0 }), aim), start);
+            const Vec3f across = Rotated(aligned, { 1, 0, 0 });
+            const float x = Dot(across, forearm), y = Dot(Cross(across, forearm), aim);
+            // During a straight jab the forearm is almost parallel to the sword.
+            // Carry the preceding orientation through this point to avoid a sudden half-turn.
+            const float step = first ? 3.141593f : std::clamp(4.0f * sqrtf(x * x + y * y), 0.50f, 1.04f);
+            const float delta = atan2f(y, x);
+            const float limit = std::max(step, fabsf(delta) - 1.50f);
+            const float half = 0.5f * std::clamp(delta, -limit, limit);
+            const float sn = sinf(half);
+            const Quat roll = { cosf(half), sn * aim.x, sn * aim.y, sn * aim.z };
+            last = Mul(roll, aligned);
+            const float norm = sqrtf(last.w * last.w + last.x * last.x + last.y * last.y + last.z * last.z);
+            last = { last.w / norm, last.x / norm, last.y / norm, last.z / norm };
+            TurnJoint(wrist, Mul(last, Back(rot[blade])));
+        }
+    }
+};
+
+bool PrepareGripRig(Actor* a) {
+    auto& r = sGrip.rig;
+    r = GripRigFor(a);
+    if (!r.skel || !r.skel->skeleton || !r.skel->jointTable || r.skel->limbCount < 2 || r.skel->limbCount > 64) {
+        return false;
+    }
+    const int n = r.skel->limbCount;
+    for (int i = 1; i < n; ++i) {
+        auto* limb = (StandardLimb*)r.skel->skeleton[i - 1];
+        if (!limb || (i > 1 && !sGrip.parent[i])) {
+            return false;
+        }
+        if (limb->child != 0xFF && limb->child + 1 < n) {
+            sGrip.parent[limb->child + 1] = i;
+        }
+        if (limb->sibling != 0xFF && limb->sibling + 1 < n) {
+            sGrip.parent[limb->sibling + 1] = sGrip.parent[i];
+        }
+    }
+    std::copy_n(r.skel->jointTable, n, sGrip.entry);
+    SkelAnime_GetFrameData((AnimationHeader*)r.stand, 0, n, sGrip.neutral);
+    if (a->id == ACTOR_EN_RD) {
+        if (n != 26) {
+            return false;
+        }
+        // Both undead share the same skeleton. The shoulder pivot follows the collarbone.
+        for (int side = 0; side < 2; ++side) {
+            r.legs[side][0] = 3 + 5 * side;
+            r.legs[side][1] = 4 + 5 * side;
+            for (int k = 0; k < 3; ++k) {
+                r.arms[side][k] = 16 + 4 * side + k;
+            }
+        }
+    }
+    return true;
+}
+
+void PoseGrip() {
+    auto& r = sGrip.rig;
+    const auto kind = sGrip.kind;
+    const float t = (float)sGrip.age * kTick;
+    const auto m = SampleGrip(kind, t, sGrip.level > 1);
+    auto* table = r.skel->jointTable;
+    const int n = r.skel->limbCount;
+    std::copy_n(sGrip.neutral, n, table);
+    GripJoints joints;
+    joints.Read();
+    const bool hanging = sGrip.level > 1 && (kind == GripKind::Claw || kind == GripKind::Paw || kind == GripKind::Limp);
+    if (hanging) {
+        joints.SuspendTorso(t);
+        // Hold the base of the skull steady while the body swings below it.
+        const Vec3f offset = Add(joints.pos[1], joints.pos[r.head], -1.0f);
+        table[0].x += (s16)lroundf(offset.x);
+        table[0].z += (s16)lroundf(offset.z);
+    } else {
+        joints.Tilt(r.torso, m.chest, kind == GripKind::Blades ? 30.0f : 0.0f, m.lean);
+        joints.Read();
+        joints.Tilt(r.head, m.nod, m.shake - (kind == GripKind::Blades ? 24.0f : 0.0f), 0);
+    }
+    if (kind == GripKind::Laugh) {
+        // The hinge follows the skull's lateral axis, even during a head turn.
+        joints.Read();
+        const s16 delta[] = { 0, 0, (s16)lroundf(m.jaw * (32768.0f / 180.0f)) };
+        const Quat skull = joints.rot[r.head];
+        joints.TurnJoint(STALFOS_LIMB_JAW_ROOT, Mul(skull, Mul(FromEuler(delta), Back(skull))));
+    } else if (kind == GripKind::Rattle) {
+        joints.Tilt(13, m.shake, 0, 2.0f * m.lean);
+        joints.Tilt(16, -m.shake, 0, -2.0f * m.lean);
+    }
+    for (int i = 0; i < 2; ++i) {
+        joints.Read();
+        joints.Arm(i, m);
+        if (sGrip.level > 1 && (kind == GripKind::Paw || kind == GripKind::Claw || kind == GripKind::Laugh)) {
+            joints.Read();
+            joints.HangLeg(i, t);
+        } else if (sGrip.level > 1) {
+            joints.Read();
+            joints.Tilt(r.legs[i][0], -m.knee[i], 0, 0);
+            joints.Read();
+            joints.Tilt(r.legs[i][1], 1.4f * m.knee[i], 0, 0);
+        }
+    }
+    if (sGrip.level > 1) {
+        // The straight legs extend below the floor of the original crouch.
+        if (kind == GripKind::Paw)
+            table[0].y += 1650;
+        if (kind == GripKind::Claw)
+            table[0].y += 1400;
+        if (kind == GripKind::Laugh)
+            table[0].y += 1150;
+    }
+    const float weight = std::min(1.0f, t / 0.25f);
+    SkelAnime_InterpFrameTable(n, table, sGrip.entry, table, weight * weight * (3.0f - 2.0f * weight));
+
+    // Each rig's head pivot is at the neck. Root translation comes from the final blended pose.
+    joints.Read();
+    const Actor* a = sGrip.target;
+    Vec3f neck = Add(joints.pos[r.head], joints.pos[1], -1.0f);
+    neck.x += table[0].x;
+    neck.y += table[0].y;
+    neck.z += table[0].z;
+    const auto& rot = a->shape.rot;
+    MtxF model;
+    SkinMatrix_SetTranslateRotateYXZScale(&model, a->scale.x, a->scale.y, a->scale.z, rot.x, rot.y, rot.z,
+                                          a->world.pos.x, a->world.pos.y + a->shape.yOffset * a->scale.y,
+                                          a->world.pos.z);
+    SkinMatrix_Vec3fMtxFMultXYZ(&model, &neck, &sGrip.neck);
+}
+
+bool GripReady(Actor* a, GripKind kind, int level) {
+    if (kind == GripKind::None || !a || a->init || !a->draw || !a->update ||
+        GET_PLAYER(gPlayState)->actor.parent == a || FindThrown(a) || sMinds.count(a)) {
+        return false;
+    }
+    if (kind == GripKind::Guard) {
+        auto action = ((EnGe2*)a)->actionFunc;
+        return (a->params & 0xFF) <= 1 && a->update == EnGe2_Update &&
+               (action == EnGe2_Walk || action == EnGe2_AboutTurn || action == EnGe2_TurnPlayerSpotted ||
+                action == EnGe2_Stand);
+    }
+    if (a->category != ACTORCAT_ENEMY || !a->colChkInfo.health || !(a->flags & ACTOR_FLAG_ATTENTION_ENABLED) ||
+        (level == 1 && !(a->bgCheckFlags & BGCHECKFLAG_GROUND))) {
+        return false;
+    }
+    if (kind == GripKind::Blades) {
+        const auto* thief = (EnGeldB*)a;
+        return thief->action >= 5 && thief->action != 15 && thief->spinAttackState < 2 && !thief->invisible;
+    }
+    if (kind == GripKind::Rattle) {
+        const int state = ((EnSkb*)a)->actionState;
+        return state >= 3 && state <= 5;
+    }
+    return MindReady(a);
+}
+
+void GripRecover(Actor* a) {
+    switch (a->id) {
+        case ACTOR_EN_ZF:
+            MindIdle((EnZf*)a);
+            break;
+        case ACTOR_EN_WF:
+            MindIdle((EnWf*)a);
+            break;
+        case ACTOR_EN_TEST:
+            MindIdle((EnTest*)a);
+            break;
+        case ACTOR_EN_SKB:
+            ((EnSkb*)a)->setColliderAT = 0;
+            func_80AFD0A4((EnSkb*)a);
+            break;
+        case ACTOR_EN_RD:
+            EnRd_SetupIdle((EnRd*)a);
+            break;
+        case ACTOR_EN_GELDB:
+            EnGeldB_SetupReady((EnGeldB*)a);
+            break;
+    }
+}
+
+void StopGrip(bool fling) {
+    Actor* a = sGrip.target;
+    if (!a) {
+        return;
+    }
+    if (sCast && sCast == Find("BOTH_FORCEGRIP_HOLD")) {
+        sCast = Find("BOTH_FORCEGRIP_RELEASE");
+        sCastFrame = 0;
+        sCastHold = 2;
+    }
+    a->flags = (a->flags & ~ACTOR_FLAG_UPDATE_CULLING_DISABLED) | sGrip.culling;
+    if (sGrip.level > 1 && sGrip.age > 0) {
+        Audio_StopSfxByPosAndId(&a->projectedPos, GripVoice(sGrip.kind).pickup);
+    }
+    if (a->update && a->colChkInfo.health) {
+        Thrown* drop = nullptr;
+        if (fling && sGrip.level > 1 && sGrip.age && !(a->bgCheckFlags & BGCHECKFLAG_GROUND)) {
+            if (Thrown* t = FindThrown(nullptr)) {
+                t->actor = a;
+                t->kind = LIVING;
+                t->age = 0;
+                t->down = 10 * sGrip.level;
+                t->flier = false;
+                t->fromGrip = true;
+                t->culling = sGrip.culling;
+                t->radius = std::clamp((float)a->colChkInfo.cylRadius, 12.0f, 32.0f);
+                drop = t;
+                t->contact = 0;
+                t->skeleton = sGrip.rig.skel;
+                std::copy_n(t->skeleton->jointTable, t->skeleton->limbCount, t->pose);
+                t->vel = sGrip.velocity;
+                if (Dot(t->vel, t->vel) > 500.0f * 500.0f) {
+                    t->vel = Scaled(t->vel, 500.0f);
+                }
+                a->flags |= ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+            }
+        }
+        GripRecover(a);
+        if (drop) {
+            // Idle setup can overwrite the table or save the suspended pose for a later morph.
+            drop->skeleton->morphWeight = 0.0f;
+            std::copy_n(drop->pose, drop->skeleton->limbCount, drop->skeleton->jointTable);
+        }
+    }
+    sGrip = {};
+}
+
+void ForceGrip(Player* p) {
+    const int level = PowerLevel(POWER_GRIP);
+    if (!level || sGrip.target || TooBusy() || sCastHold || sCastWait > 0.0f || sZap || sHealUnlit || sThrow != HELD) {
+        return;
+    }
+    float reach = 512.0f * kUnit;
+    Actor* a = Target(p);
+    if (!a) {
+        a = Ahead(p, reach);
+    }
+    const auto kind = a ? GripReaction(a->id, level) : GripKind::None;
+    if (!GripReady(a, kind, level)) {
+        return;
+    }
+    Vec3f eye = Eyes(p), aim = Middle(a);
+    if (Math_Vec3f_DistXYZ(&eye, &aim) > 512.0f * kUnit || !ClearSight(eye, aim)) {
+        return;
+    }
+    sGrip = {};
+    if ((kind != GripKind::Guard && !PrepareGripRig(a)) || !SpendForce(20.0f, 26.0f)) {
+        sGrip = {};
+        return;
+    }
+    StopHeal();
+    sProtect = false;
+    Cast(p, level == 1 || kind == GripKind::Guard ? "BOTH_FORCEGRIP1" : "BOTH_FORCEGRIP_HOLD", false);
+    sCastHold = 5;
+    sCastWait = 500.0f;
+    if (kind == GripKind::Guard) {
+        // Follow EnGe2's ordinary hit path, including her own recovery and capture checks.
+        auto& collider = ((EnGe2*)a)->collider;
+        collider.info.acHitInfo = nullptr;
+        collider.base.acFlags |= AC_HIT;
+        return;
+    }
+    sGripCry.erase(a);
+    sGrip.target = a;
+    sGrip.level = level;
+    sGrip.kind = kind;
+    sGrip.anchor = a->world.pos;
+    sGrip.anchor.y += 48.0f * kUnit;
+    sGrip.culling = a->flags & ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+    a->flags |= ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+    a->speedXZ = 0;
+    a->velocity = {};
+    switch (kind) {
+        case GripKind::Laugh:
+            ((EnTest*)a)->meleeWeaponState = 0;
+            ((EnTest*)a)->headRot = {};
+            break;
+        case GripKind::Rattle:
+            ((EnSkb*)a)->setColliderAT = 0;
+            break;
+        case GripKind::Limp:
+            ((EnRd*)a)->upperBodyYRotation = ((EnRd*)a)->headYRotation = 0;
+            break;
+        case GripKind::Paw:
+            ((EnWf*)a)->slashStatus = 0;
+            ((EnWf*)a)->unk_4D4 = {};
+            break;
+        case GripKind::Claw:
+            ((EnZf*)a)->headRot = 0;
+            break;
+        case GripKind::Blades: {
+            auto* thief = (EnGeldB*)a;
+            thief->headRot = {};
+            thief->meleeWeaponState = -1;
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void KeepGripping(bool held) {
+    if (!sGrip.target) {
+        return;
+    }
+    if (PowerLevel(POWER_GRIP) != sGrip.level || !sGrip.target->update || !sGrip.target->colChkInfo.health ||
+        TooBusy() || sForce < 1.0f || (sGrip.level > 1 && !held)) {
+        StopGrip(true);
+    } else if (sGrip.level > 1) {
+        sCastHold = 2;
+        sCastWait = std::max(sCastWait, 100.0f);
+        if (sCast && sCast == Find("BOTH_FORCEGRIP_HOLD")) {
+            sCastFrame = std::min(sCastFrame, (float)(sCast->frames - 1) - sCast->fps / 20.0f);
+        }
+    }
+}
+
+// A killing hit must run the native defeat and drop code.
+bool GripDamage(Actor* a) {
+    // Pickup is tick zero. Interpolated display frames never advance this clock.
+    const bool due = sGrip.level > 1 && sGrip.age >= sGrip.nextDamage;
+    PlayGripSound(a, due);
+    if (!due) {
+        return false;
+    }
+    sGrip.nextDamage = sGrip.age + (int)roundf(Between(25.0f, 35.0f));
+    SpendForce(3.0f, 0.0f);
+    const int halves = GripHalfUnits(sGrip.kind, sGrip.level);
+    if (!halves) {
+        return false;
+    }
+    const int total = halves + (int)sGripHalf.erase(a);
+    if (total & 1) {
+        sGripHalf.insert(a);
+    }
+    const int damage = total / 2;
+    if (a->colChkInfo.health > damage) {
+        a->colChkInfo.health -= damage;
+        Actor_SetColorFilter(a, 0x4000, 0xA0, 0, 3);
+        return false;
+    }
+    ColliderCylinder* body = nullptr;
+    switch (a->id) {
+        case ACTOR_EN_WF:
+            body = &((EnWf*)a)->colliderCylinderBody;
+            break;
+        case ACTOR_EN_ZF:
+            body = &((EnZf*)a)->bodyCollider;
+            break;
+        case ACTOR_EN_RD:
+            body = &((EnRd*)a)->collider;
+            break;
+        case ACTOR_EN_GELDB:
+            body = &((EnGeldB*)a)->bodyCollider;
+            break;
+        default:
+            return false;
+    }
+    StopGrip(false);
+    body->info.acHitInfo = nullptr;
+    body->base.acFlags |= AC_HIT;
+    a->colChkInfo.damage = (u8)damage;
+    a->colChkInfo.damageEffect = a->id == ACTOR_EN_RD ? 0xF : 0;
+    return true;
+}
+
+bool MoveGrip(Actor* a) {
+    Player* p = GET_PLAYER(gPlayState);
+    Vec3f from = sLeftHand, eye = Eyes(p);
+    if (!sPoseValid || Math_Vec3f_DistXYZ(&from, &eye) > 80.0f) {
+        from = eye;
+    }
+    const Vec3f focus = Middle(a);
+    const Vec3f ray = Add(focus, from, -1);
+    const float dist = sqrtf(Dot(ray, ray));
+    if (!ClearSight(from, focus) ||
+        (sGrip.level == 2 && (dist > 512.0f * kUnit || Dot(ray, Looking()) < dist * 0.3f))) {
+        return false;
+    }
+    Vec3f to = Add(sGrip.anchor, a->world.pos, -1.0f);
+    if (sGrip.level == 3) {
+        const float yaw = sYaw * (3.14159265f / 180.0f);
+        const float pitch = ((sFixed ? 0.0f : sPitch) - 10.0f) * (3.14159265f / 180.0f);
+        const Vec3f aim = { sinf(yaw) * cosf(pitch), -sinf(pitch), cosf(yaw) * cosf(pitch) };
+        const float reach = std::clamp(dist, 128.0f * kUnit, 256.0f * kUnit);
+        to = Add(Scaled(aim, reach), ray, -1);
+        // A tall target can reach Young Link's hand height with its feet still planted.
+        const float levelFeet = from.y + reach * sinf(10.0f * (3.14159265f / 180.0f)) - (focus.y - a->world.pos.y);
+        to.y += std::max(0.0f, p->actor.world.pos.y + 28.0f * kUnit - levelFeet);
+    }
+    const float d = sqrtf(Dot(to, to)) / kUnit;
+    const float speed = sGrip.level == 2 ? d : d < 6.0f ? 0.0f : std::min(d * d / 9.0f, d / kTick);
+    const Vec3f was = a->world.pos;
+    const float radius = std::clamp((float)a->colChkInfo.cylRadius, 12.0f, 32.0f);
+    const float height = std::max(35.0f, focus.y - was.y + 12.0f);
+    const float step = kUnit * kTick;
+    const Vec3f motion = Scaled(to, speed * step);
+    const int steps = std::clamp((int)ceilf(speed * step / radius), 1, 48);
+    for (int i = 0; i < steps; ++i) {
+        a->prevPos = a->world.pos;
+        a->world.pos = Add(a->prevPos, motion, 1.0f / steps);
+        a->velocity.y = motion.y / steps;
+        Actor_UpdateBgCheckInfo(gPlayState, a, 15.0f, radius, height, 7);
+        if (a->floorHeight <= BGCHECK_Y_MIN) {
+            a->world.pos = a->prevPos;
+            break;
+        }
+        if (a->bgCheckFlags & (BGCHECKFLAG_WALL | BGCHECKFLAG_CEILING)) {
+            break;
+        }
+    }
+    const Vec3f moved = Add(a->world.pos, was, -1);
+    a->focus.pos = Add(focus, moved);
+    a->velocity = {};
+    sGrip.velocity = Add({}, moved, 1.0f / step);
+    Math_SmoothStepToS(&a->shape.rot.y, a->yawTowardsPlayer, 2, 0x1800, 1);
+    a->world.rot.y = a->shape.rot.y;
+    return true;
+}
+
+bool RunGrip(Actor* a) {
+    if (!sActive || !sControl || !WantControl(GET_PLAYER(gPlayState)) || PowerLevel(POWER_GRIP) != sGrip.level ||
+        !a->colChkInfo.health || a->colChkInfo.damage || a->colChkInfo.damageEffect ||
+        (a->id == ACTOR_EN_RD && gSaveContext.sunsSongState != SUNSSONG_INACTIVE)) {
+        StopGrip(false);
+        return false;
+    }
+    if ((sGrip.level == 1 && (sGrip.age >= 100 || !(a->bgCheckFlags & BGCHECKFLAG_GROUND))) ||
+        (sGrip.level > 1 && !MoveGrip(a))) {
+        StopGrip(true);
+        if (FindThrown(a)) {
+            HoldActor(a, true);
+            return true;
+        }
+        return false;
+    }
+    if (GripDamage(a)) {
+        return false;
+    }
+    PoseGrip();
+    ++sGrip.age;
+    HoldActor(a, true);
+    return true;
+}
+
 void UsePower(Player* p, int power, bool ground) {
+    if (sGrip.target && power != POWER_SENSE && power != POWER_SPEED) {
+        return;
+    }
+    if (CastingRage() && power != POWER_RAGE && power != POWER_PROTECT && power != POWER_SPEED && power != POWER_SENSE) {
+        return;
+    }
     if (power == POWER_SPEED) {
         ForceSpeed();
     } else if (power == POWER_SENSE) {
@@ -2673,6 +4824,12 @@ void UsePower(Player* p, int power, bool ground) {
         ForceProtect(ground);
     } else if (power == POWER_LIGHTNING) {
         ForceLightning(p);
+    } else if (power == POWER_RAGE) {
+        ForceRage(p, ground);
+    } else if (power == POWER_MIND) {
+        ForceMindTrick(p);
+    } else if (power == POWER_GRIP) {
+        ForceGrip(p);
     } else {
         ForceThrow(p, power == POWER_PULL, ground);
     }
@@ -2700,15 +4857,21 @@ void ForgetThrown() {
     for (Thrown& t : sThrown) {
         t.actor = nullptr;
     }
+    sGripCry.clear();
+    for (auto& source : sGripTrail) {
+        source.valid = false;
+    }
     sKeptHits.clear();
     sSlowed.clear();
     sLastAC.clear();
     sLastOC.clear();
     sSwitch = nullptr;
     sSpeed = sSlowing = false;
+    sRage = {};
     sWorldRuns = true;
     sCast = nullptr;
     sCastHold = sRooted = 0;
+    sGrip = {};
     sZap = sHeal = sSense = sProtect = false;
     sLit |= sHealUnlit;
     sHealUnlit = false;
@@ -2731,7 +4894,8 @@ void Move(Player* p) {
     const bool turned = down || sAct == WALL_RUN || sAct == WALL_UP || sAct == WALL_GRAB || sActName == "BOTH_ROLL_STAB" ||
                         sActName == "BOTH_JUMPFLIPSTABDOWN" || sActName == "BOTH_JUMPFLIPSLASHDOWN1";
     const Actor* target = Target(p);
-    if (target != nullptr && !turned) { // locked on: he keeps facing it, so moving sideways circles it
+    const bool carrying = sGrip.target && sGrip.level == 3;
+    if (target != nullptr && !turned && !carrying) { // locked on: he keeps facing it, so moving sideways circles it
         const float dx = target->focus.pos.x - p->actor.world.pos.x, dz = target->focus.pos.z - p->actor.world.pos.z;
         const float dist = sqrtf(dx * dx + dz * dz);
         if (dist > 10.0f) { // too close overhead or underfoot to have a direction
@@ -2798,17 +4962,23 @@ void Move(Player* p) {
 
     const bool ground = (p->actor.bgCheckFlags & 1) != 0 && p->actionFunc != Player_Action_8084411C;
     const float depth = p->actor.yDistToWater / BodyUnit(); // how deep his feet are
-    if (KeyPressed(24, Down(ImGuiKey_F)) && PowerLevel(sPower) > 0) {
+    const bool useHeld = Down(ImGuiKey_F);
+    if (KeyPressed(24, useHeld) && PowerLevel(sPower) > 0) {
         UsePower(p, sPower, ground);
     }
-    static const ImGuiKey kPowerKey[] = { ImGuiKey_5, ImGuiKey_6, ImGuiKey_F3, ImGuiKey_F1, ImGuiKey_F2, ImGuiKey_F4, ImGuiKey_4 };
-    KeepZapping(p, (sPower == POWER_LIGHTNING && Down(ImGuiKey_F)) || Down(kPowerKey[POWER_LIGHTNING]));
+    static constexpr ImGuiKey kPowerKey[POWER_MAX] = {
+        ImGuiKey_5,  ImGuiKey_None, ImGuiKey_None, ImGuiKey_F3,   ImGuiKey_F1,
+        ImGuiKey_F2, ImGuiKey_F4,   ImGuiKey_None, ImGuiKey_None, ImGuiKey_None,
+    };
+    KeepGripping(sPower == POWER_GRIP && useHeld);
+    KeepZapping(p, sPower == POWER_LIGHTNING && useHeld);
     KeepHealing(p, attackPressed || altPressed, sMoveF != 0 || sMoveR != 0 || jumpPressed);
     for (int i = 0; i < POWER_MAX; i++) {
-        if (KeyPressed(32 + i, Down(kPowerKey[i]))) {
+        if (kPowerKey[i] != ImGuiKey_None && KeyPressed(32 + i, Down(kPowerKey[i]))) {
             UsePower(p, i, ground);
         }
     }
+    const bool castingRage = CastingRage();
     if (sLeaving && (p->actor.velocity.y <= 0.0f || depth < 0.0f)) {
         sLeaving = false;
     }
@@ -2888,13 +5058,15 @@ void Move(Player* p) {
         // Special attacks first, since they use the jump and crouch keys too.
         const bool jumping = (ground && jumpPressed) || (sAir && !ground && sAirTicks <= 5 &&
                                                             (!sSlowFall || sActName.rfind("BOTH_FLIP_BACK", 0) == 0));
-        bool busy = TrySpecial(p, held && (sPhase != READY || attackPressed || jumpPressed || altPressed || sAirTicks <= 5),
-                               alt, crouch, jumping, ground);
+        const bool special = held && (sPhase != READY || attackPressed || jumpPressed || altPressed || sAirTicks <= 5);
+        bool busy = !sGrip.target && !castingRage && sRage.recovery <= 0.0f &&
+                    TrySpecial(p, special, alt, crouch, jumping, ground);
         if (busy) {
             sJumpHeld = sJumpHeld || jump;
         } else if (sAct == ROLL && sActName == "BOTH_ROLL_F" && Left() <= 250.0f && held) {
             StartAct(p, ATTACK, "BOTH_ROLL_STAB");
-        } else if (sType == STAFF && altPressed && !crouch && (sPhase == READY || sPhase == PARRY || sPhase == RECOVER) &&
+        } else if (!sGrip.target && !castingRage && sType == STAFF && altPressed && !crouch &&
+                   (sPhase == READY || sPhase == PARRY || sPhase == RECOVER) &&
                    (sAct == NO_ACT || (sAct == FLIP && Left() <= 250.0f))) {
             TryKick(p, ground, jumpPressed);
             busy = sAct == KICK;
@@ -2902,11 +5074,11 @@ void Move(Player* p) {
         // Running and ducking is a roll.
         const bool wasCrouch = sCrouch;
         sCrouch = crouch && ground && !sAir && sAct != KICK && sAct != ATTACK;
-        if (sCrouch && !wasCrouch && sRunning && sAct == NO_ACT && !Swinging()) {
+        if (!castingRage && sCrouch && !wasCrouch && sRunning && sAct == NO_ACT && !Swinging()) {
             TryRoll(p);
         }
-        const int jumpLevel = std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3);
-        if (ground && !sAir && jumpPressed && !busy && sSpeed && sSpeedAge <= 250.0f && PowerLevel(POWER_SPEED) == 3 &&
+        const int jumpLevel = sRage.recovery > 0.0f ? 0 : std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("JediMode.JumpLevel"), 3), 0, 3);
+        if (!castingRage && ground && !sAir && jumpPressed && !busy && sSpeed && sSpeedAge <= 250.0f && PowerLevel(POWER_SPEED) == 3 &&
             jumpLevel == 3 && sMoveF > 0 && sMoveR == 0 && sForce >= 20.0f) { // spends the speed on one enormous leap
             StopSpeed();
             Launch(p, 320.0f);
@@ -2916,10 +5088,10 @@ void Move(Player* p) {
             SpendForce(20.0f, 20.0f);
             PlaySound("force/jump", BODY);
         } else if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP) && sForce >= 10.0f &&
-                   TryWallJump(p)) {
+                   sRage.recovery <= 0.0f && !castingRage && TryWallJump(p)) {
             SpendForce(10.0f, 10.0f);
             PlaySound("force/jump", BODY);
-        } else if (ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP)) {
+        } else if (sRooted == 0 && ground && !sAir && jumpPressed && !busy && !crouch && (sAct == NO_ACT || sAct == FLIP)) {
             Launch(p, 225.0f);
             sAirClip = sMoveF > 0 ? "BOTH_JUMP1" : sMoveR < 0 ? "BOTH_JUMPLEFT1" : sMoveR > 0 ? "BOTH_JUMPRIGHT1" : "BOTH_JUMP1";
         } else if (!ground && !sAir) { // walked off a ledge
@@ -2948,7 +5120,7 @@ void Move(Player* p) {
                 }
                 if (height > 32.0f && (power || sForced)) {
                     if (power && sAirTicks % 2 == 0) { // fifty points a second for as long as it lifts him
-                        SpendForce(5.0f, 1.0f);
+                        SpendForce(5.0f, 0.0f); // Drain even the last half point without triggering the warning.
                     }
                     const bool starting = !sForced;
                     if (starting) {
@@ -2981,6 +5153,9 @@ void Move(Player* p) {
         }
 
         float f = sMoveF, r = sMoveR, wish = 250.0f * (sWalk ? 0.504f : 1.0f) * (sCrouch ? 0.5f : 1.0f);
+        if (sRage.recovery > 0.0f) {
+            wish *= 0.75f;
+        }
         if (depth > 0.0f) { // wading
             wish = std::min(wish, 250.0f * (depth > 1.0f ? 0.833f : 1.0f));
         }
@@ -3025,8 +5200,8 @@ void Move(Player* p) {
     p->actor.shape.rot.y = ToBinang(sYaw);
     p->stateFlags2 |= PLAYER_STATE2_DISABLE_ROTATION_ALWAYS;
 
-    if (sType != STAFF && altPressed && !Swinging() && (sAct == NO_ACT || (sAct == FLIP && Left() <= 0.0f)) &&
-        sThrow == HELD && sExtend >= 1.0f) {
+    if (!sGrip.target && !castingRage && sType != STAFF && altPressed && !Swinging() &&
+        (sAct == NO_ACT || (sAct == FLIP && Left() <= 0.0f)) && sThrow == HELD && sLit && sExtend >= kAttackLength) {
         if (SpendForce(10.0f, 20.0f)) { // ten to throw it, but not without twenty to spare
             sThrow = AWAY;
             sThrowPos = sHandPos;
@@ -3035,7 +5210,8 @@ void Move(Player* p) {
         }
     }
     UpdateThrow(p, alt);
-    const bool free = sExtend >= 1.0f && sCastHold == 0 && (sGuardWait <= 2 || DefenseLevel() > 1); // a beginner's block ties him up
+    const bool free = sLit && sExtend >= kAttackLength && sCastHold == 0 &&
+                      (sGuardWait <= 2 || DefenseLevel() > 1); // a beginner's block ties him up
     UpdateSwing(p, held && free, attackPressed && free);
     // Five quiet seconds with no fight on, then he fidgets, if this stance has one.
     const bool quiet = sMoveF == 0 && sMoveR == 0 && !jump && !crouch && !held && !alt && speed < 1.0f && ground && !sAir &&
@@ -3096,6 +5272,10 @@ bool FixedCamera() {
 }
 
 void Leave(Player* p) {
+    StopGrip(false);
+    if (CastingRage()) {
+        sCastHold = sRooted = 0;
+    }
     StopSwing(p);
     EndAct();
     sSlowFall = sSwim = sLeaving = sRunning = false;
@@ -3186,9 +5366,12 @@ void ActionHook(Player* p, Input* input, bool* should) {
     // After letting go he does not take hold again until those keys have been let go too.
     static bool wasOn = false;
     const bool climb = CVarGetInteger(CVAR_ENHANCEMENT("JediMode.Climb"), 0) != 0, use = (input->cur.button & BTN_A) != 0;
-    wasOn = wasOn && (Down(ImGuiKey_E) || Down(ImGuiKey_Enter) || Down(ImGuiKey_W) || Down(ImGuiKey_UpArrow));
-    if (!wasOn && (p->actor.bgCheckFlags & 0x200) && !sSwim && (use || (climb && sMoveF > 0))) {
-        p->linearVelocity = climb ? std::max(p->linearVelocity, 1.0f) : 0.0f;
+    const bool forward = Down(ImGuiKey_W) || Down(ImGuiKey_UpArrow);
+    const bool back = Down(ImGuiKey_S) || Down(ImGuiKey_DownArrow) || input->rel.stick_y < -15;
+    wasOn = wasOn && (use || forward || back);
+    const bool mount = climb && !back && (use || (forward && sMoveF > 0));
+    if (!wasOn && (p->actor.bgCheckFlags & BGCHECKFLAG_PLAYER_WALL_INTERACT) && !sSwim && (use || mount)) {
+        p->linearVelocity = mount ? std::max(p->linearVelocity, 1.0f) : 0.0f;
         if (Player_ActionHandler_5(p, gPlayState)) {
             wasOn = true;
             Leave(p);
@@ -3205,6 +5388,11 @@ bool Spins(const Clip* clip) {
     static std::unordered_map<const Clip*, bool> known;
     auto [it, fresh] = known.try_emplace(clip, false);
     if (fresh) {
+        // Academy flags these dual-saber turns as spins even when the hips turn less than 4.4 radians.
+        if (clip == Find("BOTH_T6__R__L") || clip == Find("BOTH_T6__L__R") || clip == Find("BOTH_T6_TR_BL")) {
+            it->second = true;
+            return true;
+        }
         float total = 0.0f, last = 0.0f;
         for (int f = 0; f < clip->frames; f++) {
             const Quat q = Sample(*clip, (float)f).rot[2]; // his hips, whose third axis points to his side
@@ -3217,17 +5405,143 @@ bool Spins(const Clip* clip) {
     return it->second;
 }
 
+// Academy's draw starts with the hilt in hand. Reach the belt first on Link's shorter rig.
+constexpr int kTakeHilt = 3;
+constexpr int kHangHilt = kBladeTicks;
+
+Vec3f BeltPosition(int hand) {
+    const float k = LINK_IS_ADULT ? 1.0f : kChildScale;
+    return { (sType == STAFF ? 560.0f : 480.0f) * k, (sType == STAFF ? 615.0f : 550.0f) * k,
+             (hand ? 715.0f : -715.0f) * k };
+}
+
+Quat BeltRotation() {
+    const float angle = sType == STAFF ? -2.62f : -2.84f;
+    return { cosf(angle * 0.5f), 0.0f, 0.0f, sinf(angle * 0.5f) };
+}
+
+bool OnBelt() {
+    if (sThrow != HELD) {
+        return false;
+    }
+    if (!sChange.clip) {
+        return !sChange.out;
+    }
+    return sChange.out ? sChange.tick < kTakeHilt : sChange.tick >= kHangHilt;
+}
+
+float ReachBelt() {
+    if (!sChange.clip) {
+        return 0.0f;
+    }
+    const int t = sChange.tick - (sChange.out ? kTakeHilt : kHangHilt);
+    const float weight = std::max(0.0f, 1.0f - abs(t) * 0.25f);
+    return weight * weight * (3.0f - 2.0f * weight);
+}
+
+void UpdateSaberChange(Player* p, bool hidden) {
+    if (hidden) {
+        sChange = {};
+        return;
+    }
+    const bool busy = sAct != NO_ACT || sCast || sPhase != READY || sThrow != HELD || sSwim;
+    if (sChange.out != sLit) {
+        static const char* const draw[] = { "BOTH_STAND1TO2", "BOTH_S1_S6", "BOTH_S1_S7" };
+        static const char* const putAway[] = { "BOTH_STAND2TO1", "BOTH_S6_S1", "BOTH_S7_S1" };
+        const bool running = fabsf(p->linearVelocity) * 30.0f >= 160.0f * BodyScale();
+        // A second toggle before the transfer leaves the hilt where it already is.
+        const bool reverse = sChange.clip && (sLit ? !OnBelt() : OnBelt());
+        sChange = { running || reverse ? nullptr : Find(sLit ? draw[sType] : putAway[sType]), 0, 0.0f, sLit };
+        sIdleClip = nullptr;
+        sIdleTicks = 0;
+    } else if (sChange.clip) {
+        ++sChange.tick;
+    }
+    if (busy) {
+        sChange.clip = nullptr;
+    }
+    if (const Clip* clip = sChange.clip) {
+        const int elapsed = std::max(0, sChange.tick - (sLit ? kTakeHilt : 0));
+        const float frame = elapsed * clip->fps / 20.0f;
+        const float last = (float)(clip->frames - 1);
+        // STAND2TO1 aliases the same samples as STAND1TO2 with a negative rate in animation.cfg.
+        sChange.frame = sType == SINGLE && !sLit ? std::max(0.0f, last - frame) : std::min(last, frame);
+        if (frame >= clip->frames && (sLit || sChange.tick >= kHangHilt + 4)) {
+            sChange.clip = nullptr;
+        }
+    }
+}
+
+// The converted talus bones roll in opposite directions around the toe axis. Remove that bind offset even
+// on a lifted foot. Near the floor, fit the sole to Link's ankle height before the game's terrain adjustment.
+void FitBoots(Player* p) {
+    if (p->skelAnime.skeleton == nullptr) {
+        return;
+    }
+    const Quat waist = sPose.rot[PLAYER_LIMB_WAIST], lower = Mul(waist, sPose.rot[PLAYER_LIMB_LOWER]);
+    const float root = sPose.root.y * (LINK_IS_ADULT ? 1.0f : 0.64f);
+    const float pelvis =
+        root + JointOffset(p, PLAYER_LIMB_WAIST).y + Rotated(waist, JointOffset(p, PLAYER_LIMB_LOWER)).y;
+    const float floor = LINK_IS_ADULT ? 520.0f : 320.0f;
+    for (int l : { PLAYER_LIMB_R_THIGH, PLAYER_LIMB_L_THIGH }) {
+        const float side = l == PLAYER_LIMB_R_THIGH ? -1.0f : 1.0f;
+        const float half = side * 17.0f * (3.14159265f / 360.0f);
+        Quat& foot = sPose.rot[l + 2];
+        foot = Mul(foot, { cosf(half), sinf(half), 0.0f, 0.0f });
+        if (sAir || sSwim || sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP || sAct == WALL_GRAB) {
+            continue;
+        }
+        const Quat thigh = Mul(lower, sPose.rot[l]), shin = Mul(thigh, sPose.rot[l + 1]);
+        const Vec3f one = Rotated(thigh, JointOffset(p, l + 1)), two = Rotated(shin, JointOffset(p, l + 2));
+        const float height = pelvis + Rotated(lower, JointOffset(p, l)).y + one.y + two.y;
+        const float plant = std::clamp(3.0f - 2.0f * height / floor, 0.0f, 1.0f);
+        if (plant <= 0.0f) {
+            continue;
+        }
+        Quat boot = Mul(shin, foot);
+        const Vec3f sole = Rotated(boot, { 0.0f, 1.0f, 0.0f });
+        // Leave toe-off and heel strikes alone. The shortest rotation keeps the stance's own heading.
+        const float level = plant * std::clamp((-sole.y - 0.82f) / 0.15f, 0.0f, 1.0f);
+        boot = Blend(boot, Mul(Arc(sole, { 0.0f, -1.0f, 0.0f }), boot), level, false);
+        // Straighten an inward lead toe before the strafe turn. Leave open stances and attack pivots alone.
+        const Vec3f toe = Rotated(boot, { 1.0f, 0.0f, 0.0f });
+        if (sAct == NO_ACT && sPhase == READY && side * toe.x < 0.0f && toe.z > 0.75f) {
+            const float weight = plant * std::clamp((toe.z - 0.75f) / 0.2f, 0.0f, 1.0f);
+            const Quat ahead = Arc({ toe.x, 0.0f, toe.z }, { 0.0f, 0.0f, 1.0f });
+            boot = Blend(boot, Mul(ahead, boot), weight, false);
+        }
+        Quat knee = shin;
+        if (height < floor && height > 0.0f) {
+            // Bend in the existing knee plane, keeping the ankle's horizontal position and both bone lengths.
+            Vec3f reach = Add(one, two);
+            reach.y += floor - height;
+            const float len = sqrtf(Dot(reach, reach)), a = Dot(one, one), b = Dot(two, two);
+            if (len > 1.0f && len * len > fabsf(a - b)) {
+                const Vec3f dir = Scaled(reach, 1.0f);
+                const float along = (a + len * len - b) / (2.0f * len);
+                const Vec3f pole = Add(one, dir, -Dot(one, dir));
+                if (Dot(pole, pole) > 1.0f) {
+                    const Vec3f bend = Add(Scaled(dir, along), Scaled(pole, sqrtf(std::max(0.0f, a - along * along))));
+                    const Quat hip = Mul(Arc(one, bend), thigh);
+                    knee = Mul(Arc(two, Add(reach, bend, -1.0f)), shin);
+                    sPose.rot[l] = Mul(Back(lower), hip);
+                    sPose.rot[l + 1] = Mul(Back(hip), knee);
+                }
+            }
+        }
+        foot = Mul(Back(knee), boot);
+    }
+}
+
 // Link's head is far bigger than the one these moves were made for, so a hand or a blade can end up inside it. The arm then
 // reaches out around his head, up and over where it can, and the blade keeps the angle it had.
 void ClearHands(Player* p) {
     if (p->skelAnime.skeleton == nullptr) {
         return;
     }
-    auto joint = [&](int limb) {
-        const Vec3s& j = ((StandardLimb*)p->skelAnime.skeleton[limb - 1])->jointPos;
-        return Vec3f{ (float)j.x, (float)j.y, (float)j.z };
-    };
-    const Vec3f head = Add(joint(kHead), Rotated(sPose.rot[kHead], { 150.0f, LINK_IS_ADULT ? -330.0f : -420.0f, 0.0f }));
+    const Vec3f head =
+        Add(JointOffset(p, kHead), Rotated(sPose.rot[kHead], { 150.0f, LINK_IS_ADULT ? -330.0f : -420.0f, 0.0f }));
+    const bool youngHeavy = !LINK_IS_ADULT && sType == SINGLE && sTorso.clip == Find("BOTH_SABERSLOW_STANCE");
     const float grow = LINK_IS_ADULT ? 1.0f : kChildScale, room = 880.0f;
     struct Arm {
         Quat upper, fore, hand;
@@ -3239,15 +5553,39 @@ void ClearHands(Player* p) {
         a.upper = sPose.rot[l];
         a.fore = Mul(a.upper, sPose.rot[l + 1]);
         a.hand = Mul(a.fore, sPose.rot[l + 2]);
-        a.shoulder = joint(l);
-        a.elbow = Add(a.shoulder, Rotated(a.upper, joint(l + 1)));
-        a.wrist = Add(a.elbow, Rotated(a.fore, joint(l + 2)));
+        a.shoulder = JointOffset(p, l);
+        a.elbow = Add(a.shoulder, Rotated(a.upper, JointOffset(p, l + 1)));
+        a.wrist = Add(a.elbow, Rotated(a.fore, JointOffset(p, l + 2)));
         a.by = { 0.0f, 0.0f, 0.0f };
         if ((i == 1 && sType != DUAL) || (i == 0 && sThrow != HELD)) {
             continue;
         }
         const Hilt& h = sHilts[sType == STAFF ? "saber_dual_1" : "saber_1"];
         const Vec3f grip = Add(a.wrist, Rotated(a.hand, { 0.0f, LINK_IS_ADULT ? 300.0f : 200.0f, 0.0f }));
+        if (const float weight = ReachBelt(); weight > 0.0f) {
+            const Quat upper = Back(sPose.rot[kUpper]), waist = sPose.rot[PLAYER_LIMB_WAIST];
+            const Vec3f origin = Add(JointOffset(p, PLAYER_LIMB_WAIST), JointOffset(p, kUpper), -1.0f);
+            const Vec3f at = Rotated(upper, Add(origin, Rotated(waist, BeltPosition(i))));
+            a.by = Add({}, Add(at, grip, -1.0f), weight);
+            const Quat belt = Mul(Mul(Back(a.hand), upper), Mul(waist, BeltRotation()));
+            sPose.blade[i] = Blend(sPose.blade[i], belt, weight, false);
+            continue;
+        }
+        if (i == 0 && sStaffToss && sTorso.clip == sSwing) {
+            // The pack stores the grip rotation but not the toss translation. Arc over his cap to the catch.
+            const float f = 8.0f * sTorso.frame / (sSwing->frames - 1);
+            const float fromPeak = f - 2.0f;
+            const float reach = std::clamp((f - 5.0f) * 0.5f, 0.0f, 1.0f);
+            const float caught = reach * reach;
+            const Vec3f at = { -550.0f + 26.0f * f * f, 4300.0f - 180.0f * fromPeak * fromPeak, -1250.0f };
+            const Vec3f arc = Lerp(at, { 850.0f, 200.0f, -850.0f }, caught);
+            const Vec3f target = Rotated(Back(sPose.rot[kUpper]), Add({}, arc, grow));
+            const Vec3f travel = Add(target, grip, -1.0f);
+            const float released = std::min((f + 1.0f) * 0.5f, 1.0f);
+            sPose.staffOffset = Rotated(Back(a.hand), Add({}, travel, released - caught));
+            a.by = Add({}, travel, caught);
+            continue;
+        }
         const Vec3f way = Rotated(Mul(a.hand, sPose.blade[i]), { 1.0f, 0.0f, 0.0f });
         const float ahead = (h.blade1 + h.length * sExtend) * grow, behind = h.blade2 != 0.0f ? -ahead : 0.0f;
         for (int n = 0; n < 4; n++) {
@@ -3256,6 +5594,11 @@ void ClearHands(Player* p) {
             const Vec3f off = Add(Add(at, way, t), head, -1.0f);
             const float d = sqrtf(Dot(off, off));
             if (d >= room - 1.0f) {
+                break;
+            }
+            if (youngHeavy) {
+                // Keep the grip within both short arms' reach. ClearHead tilts the blade the rest of the way.
+                a.by = Scaled(off, std::min(room - d, 260.0f));
                 break;
             }
             const float over = off.x > -0.4f * room ? 0.6f : 0.0f;
@@ -3279,7 +5622,11 @@ void ClearHands(Player* p) {
         const Vec3f reach = Add(Add(a.wrist, a.by), a.shoulder, -1.0f), dir = Scaled(reach, 1.0f);
         const float len = std::clamp(sqrtf(Dot(reach, reach)), fabsf(u - f) + 20.0f, (u + f) * 0.995f);
         const float along = (u * u + len * len - f * f) / (2.0f * len), out = sqrtf(std::max(0.0f, u * u - along * along));
-        const Vec3f bend = Scaled(Add(one, dir, -Dot(one, dir)), 1.0f);
+        Vec3f pole = one;
+        if (youngHeavy) {
+            pole.x -= 0.35f * u; // Bend the elbows down instead of out at shoulder height.
+        }
+        const Vec3f bend = Scaled(Add(pole, dir, -Dot(pole, dir)), 1.0f);
         const Vec3f elbow = Add(Scaled(dir, along), bend, out), fore = Add(Scaled(dir, len), elbow, -1.0f);
         const Quat newUpper = Mul(Arc(one, elbow), a.upper), newFore = Mul(Arc(two, fore), a.fore);
         sPose.rot[l] = newUpper;
@@ -3297,6 +5644,11 @@ void PickLegs(Player* p) {
     }
     if (sControl && sCast != nullptr && sCastLegs && going < 10.0f && !sAir && !sSwim) {
         Play(sLegs, sCast, sCastFrame);
+        Finish(sLegs, false);
+        return;
+    }
+    if (sChange.clip && going < 10.0f && !sAir && !sCrouch) {
+        Play(sLegs, sChange.clip, sChange.frame, 7);
         Finish(sLegs, false);
         return;
     }
@@ -3336,6 +5688,7 @@ void PickLegs(Player* p) {
     const float speed = sControl ? p->linearVelocity * 30.0f / BodyScale() : fabsf(p->linearVelocity) * 30.0f / kUnit;
     const bool back = sControl ? sMoveF < 0 && !sFixed : ABS((s16)(p->yaw - p->actor.shape.rot.y)) > 0x5000;
     const Clip* clip;
+    float stepWidth = 0.0f; // minimum separation in hip widths for upright strides
     float natural = 0.0f; // speed at which the clip plays at its own rate
     if (sLand > 0 && speed < 20.0f && !sCrouch) {
         const Clip* land = Find(sLandClip);
@@ -3353,9 +5706,12 @@ void PickLegs(Player* p) {
     } else if (speed < 160.0f) {
         clip = !sLit ? Find(back ? "BOTH_WALKBACK1" : "BOTH_WALK1") : Find(back ? kWalkBack[sType] : kWalk[sType]);
         natural = 110.0f;
+        // The child's boots are wider relative to the distance between the hip joints.
+        stepWidth = LINK_IS_ADULT ? 1.5f : 1.85f;
     } else {
         clip = !sLit ? Find(back ? "BOTH_RUNBACK1" : "BOTH_RUN1") : Find(back ? kRunBack[sType] : kRun[sType]);
         natural = 250.0f;
+        stepWidth = 1.25f;
     }
     if (clip == nullptr) {
         return;
@@ -3363,7 +5719,7 @@ void PickLegs(Player* p) {
     const float rate = natural > 0.0f ? std::clamp(speed / natural, 0.4f, 1.5f) : 1.0f;
     const float frame = sLegs.clip == clip ? fmodf(sLegs.frame + clip->fps / 20.0f * rate, (float)clip->frames) : 0.0f;
     Play(sLegs, clip, frame);
-    Finish(sLegs, true);
+    Finish(sLegs, true, stepWidth);
 }
 
 void PickTorso(Player* p) {
@@ -3385,6 +5741,11 @@ void PickTorso(Player* p) {
     if (sControl && sThrow != HELD) { // arm out, guiding it
         const Clip* pull = Find("BOTH_SABERPULL");
         Play(sTorso, pull, sTorso.clip == pull ? std::min(sTorso.frame + 1.0f, 6.0f) : 0.0f);
+        Finish(sTorso, false);
+        return;
+    }
+    if (sChange.clip) {
+        Play(sTorso, sChange.clip, sChange.frame, 7);
         Finish(sTorso, false);
         return;
     }
@@ -3492,7 +5853,12 @@ void HitSounds(Player* p) {
 
 void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
     UpdateFx();
+    if (sGrip.target && sGrip.level > 1) {
+        KeepLoop(GRIPPING, "force/grip", 1.0f, 1.0f);
+    }
+    const bool wasSensing = sSense;
     UpdateSpeed();
+    UpdateRage();
     TapSwitch();
     if (sProtect && (sProtectAge += 50.0f * (sSlowing ? sScale : 1.0f)) >= sProtectLength) {
         sProtect = false;
@@ -3501,6 +5867,7 @@ void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
         KeepLoop(GUARDING, "force/protectloop", 1.0f, 1.0f);
     }
     if (!sControl) { // something else took over
+        StopGrip(false);
         StopZap();
         StopHeal();
     }
@@ -3546,10 +5913,11 @@ void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
     }
     sWallWait = std::max(0, sWallWait - 1);
     // The Force comes back ten points a second, but not while the saber is out there or in the middle of acrobatics.
-    const bool using_ = sSpeed || sSense || sProtect || sHeal || sZap || sThrow != HELD || (sAir && sForced) || sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ||
+    const bool using_ = sSpeed || sRage.level || wasSensing || sProtect || sHeal || sZap || sGrip.target ||
+                        sThrow != HELD || (sAir && sForced) || sAct == FLIP || sAct == WALL_RUN || sAct == WALL_UP ||
                         sAct == WALL_GRAB || (sAct == ATTACK && !FreeMove(sActName));
-    if (!using_) {
-        sForce = std::min(100.0f, sForce + 0.5f);
+    if (!using_ && !(sUsingForcePool && gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS)) {
+        sForce = std::min(sForceMax, sForce + (sRage.recovery > 0.0f ? 0.25f : 0.5f));
     }
     if (sForceFlash > 0) {
         if (sForceFlash % 8 == 4) {
@@ -3561,6 +5929,9 @@ void UpdateSound(Player* p, bool on, bool scene, bool byHand) {
 
 void SetType(int type, Player* p) {
     sType = type;
+    sChange = {};
+    sIdleClip = nullptr;
+    sIdleTicks = 0;
     sExtend = 0.0f;
     StopSwing(p);
     sThrow = HELD;
@@ -3580,8 +5951,12 @@ void Update() {
         StopSpeed();
         StopHeal();
         sSense = sProtect = false;
+        sRage = {};
     }
     sActive = on;
+    if (!on) {
+        sMenuSaber = -1;
+    }
     const s8 held = p->heldItemAction;
     if (sActive && held >= PLAYER_IA_SWORD_CS && held <= PLAYER_IA_SWORD_BIGGORON) { // he has a better one now
         Player_UseItem(gPlayState, p, ITEM_NONE);
@@ -3594,14 +5969,26 @@ void Update() {
     }
     if (sActive && toggle) {
         if (sItem) {
-            Player_UseItem(gPlayState, p, ITEM_NONE);
-            sLit = true;
+            sMenuSaber = sType;
         } else {
             sLit = !sLit;
             StopSwing(p);
         }
     }
-    if (sActive && nextType) {
+    // The equipment page runs while gameplay is paused. Let the native item action finish putting it away.
+    if (sMenuSaber >= 0 && gPlayState->pauseCtx.state == 0 && !Busy(p) && gPlayState->csCtx.state == CS_STATE_IDLE &&
+        gPlayState->msgCtx.msgMode == MSGMODE_NONE && !(p->stateFlags1 & PLAYER_STATE1_START_CHANGING_HELD_ITEM)) {
+        if (sItem) {
+            if (p->heldItemId != ITEM_NONE) {
+                Player_UseItem(gPlayState, p, ITEM_NONE);
+            }
+        } else if (sAct == NO_ACT && !sCast) {
+            SetType(sMenuSaber, p);
+            sMenuSaber = -1;
+            sHandOver = 0;
+            sLit = true;
+        }
+    } else if (sActive && nextType) {
         SetType((sType + 1) % BLADE_TYPE_MAX, p);
     }
     if (sActive && nextColor) {
@@ -3612,10 +5999,13 @@ void Update() {
     if (!KnowsStyle(sStyle) && sPhase == READY && sAct == NO_ACT) {
         sStyle = 2;
     }
-    if (KeyPressed(29, sActive && !sItem && Down(ImGuiKey_R))) {
+    // Track both keys even during dialogue or item use. Holding one through the transition isn't a new press.
+    const bool canPickPower = sActive && !sItem && gPlayState->msgCtx.msgMode == MSGMODE_NONE &&
+                              !(p->stateFlags1 & PLAYER_STATE1_TALKING);
+    if (KeyPressed(29, Down(ImGuiKey_R)) && canPickPower) {
         PickPower(1);
     }
-    if (KeyPressed(30, sActive && !sItem && Down(ImGuiKey_Q))) {
+    if (KeyPressed(30, Down(ImGuiKey_Q)) && canPickPower) {
         PickPower(-1);
     }
     if (sActive) {
@@ -3625,12 +6015,17 @@ void Update() {
         sShowedOff = true;
     }
     const bool scene = gPlayState->csCtx.state != CS_STATE_IDLE;
+    // The climb flag clears before the pull-up finishes. Only follow it from a climbable wall.
+    sWallClimb = sActive && ((p->actionFunc == Player_Action_8084BF1C && p->av1.actionVar1 != 0) ||
+                             (sWallClimb && p->actionFunc == Player_Action_8084BDFC));
     const bool hidden = !sActive || sItem || Busy(p) || scene;
-    if (scene) {
+    UpdateSaberChange(p, hidden);
+    const bool ignite = sLit && !hidden && !OnBelt();
+    if (hidden || OnBelt()) {
         sExtend = 0.0f;
     }
-    UpdateSound(p, sLit && !hidden, scene, toggle);
-    Math_StepToF(&sExtend, (sLit && !hidden) ? 1.0f : 0.0f, 0.2f);
+    UpdateSound(p, ignite, scene, toggle);
+    Math_StepToF(&sExtend, ignite ? 1.0f : 0.0f, 1.0f / kBladeTicks);
     if (hidden || (!sControl && !CanPose(p))) {
         sPoseValid = sLegs.valid = sTorso.valid = false;
         return;
@@ -3676,6 +6071,7 @@ void Update() {
             sPose.rot[l] = Mul(Mul(now.rot[l], { r.w, -r.x, -r.y, -r.z }), sPose.rot[l]);
         }
     }
+    FitBoots(p);
     if (sControl && !sFixed && !sAir && !sSwim && sAct == NO_ACT && sMoveR != 0 &&
         !(sPhase != READY && sSwing != nullptr && Spins(sSwing))) {
         // Strafing turns the hips toward the way he is going while his chest stays facing forward.
@@ -3683,7 +6079,7 @@ void Update() {
         const float half = turn * (3.14159265f / 360.0f);
         sPose.rot[2] = Mul({ cosf(half), 0.0f, sinf(half), 0.0f }, sPose.rot[2]);
     }
-    if (sLit && sExtend > 0.0f) {
+    if (sExtend > 0.0f || sChange.clip) {
         ClearHands(p);
     }
     sPoseValid = true;
@@ -3764,17 +6160,20 @@ void DrawBegin() {
     sSwapped = true;
 
     Player_SetModels(p, PLAYER_MODELGROUP_DEFAULT); // sword and shield go on his back
-    p->leftHandType = PLAYER_MODELTYPE_LH_CLOSED;
-    p->rightHandType = PLAYER_MODELTYPE_RH_CLOSED;
-    p->leftHandDLists = &gPlayerLeftHandClosedDLs[gSaveContext.linkAge];
-    p->rightHandDLists = &sPlayerRightHandClosedDLs[gSaveContext.linkAge];
+    if (!OnBelt()) {
+        p->leftHandType = PLAYER_MODELTYPE_LH_CLOSED;
+        p->rightHandType = PLAYER_MODELTYPE_RH_CLOSED;
+        p->leftHandDLists = &gPlayerLeftHandClosedDLs[gSaveContext.linkAge];
+        p->rightHandDLists = &sPlayerRightHandClosedDLs[gSaveContext.linkAge];
+    }
 
     if (sPoseValid) {
         Vec3s* j = p->skelAnime.jointTable;
         // The game shrinks the child's root by 0.64 except during some scripted motion.
-        const bool shrunk = !(p->skelAnime.movementFlags & 4) || (p->skelAnime.movementFlags & 1);
-        const float k = (LINK_IS_ADULT || shrunk) ? 1.0f : 0.64f;
-        j[0] = { (s16)(sPose.root.x * k), (s16)(sPose.root.y * k), (s16)(sPose.root.z * k) };
+        const auto flags = p->skelAnime.movementFlags;
+        const float xz = !LINK_IS_ADULT && (flags & 4) && !(flags & 1) ? 0.64f : 1.0f;
+        const float y = !LINK_IS_ADULT && (flags & 4) && !(flags & 2) ? 0.64f : 1.0f;
+        j[0] = { (s16)(sPose.root.x * xz), (s16)(sPose.root.y * y), (s16)(sPose.root.z * xz) };
         for (int l = 1; l < kLimbs; l++) {
             j[l] = ToEuler(sPose.rot[l]);
         }
@@ -3899,10 +6298,11 @@ void DrawLight(GraphicsContext* gfxCtx, Gfx*& g, const std::string& color, float
 
 // While a swing is under way the drawn blade is also what does the hitting.
 void HitWithBlade(PlayState* play, Player* p, int slot, Vec3f base, Vec3f tip) {
-    static const u32 kDamage[] = { 0x200, 0x100, 0x200, 0x400 }; // same strengths as the game's own three swords
+    static constexpr u32 kDamage[] = { DMG_SLASH_MASTER, DMG_SLASH_KOKIRI, DMG_SLASH_MASTER, DMG_SLASH_GIANT };
     ColliderQuad* quad = &p->meleeWeaponQuads[slot];
-    const bool special = sAct == ATTACK && !ArmsOnlyName(sActName);
-    quad->info.toucher.dmgFlags = special ? 0x400 : kDamage[sType == SINGLE ? sStyle : 0];
+    const bool thrown = slot == 0 && sThrow != HELD;
+    const bool special = !thrown && sAct == ATTACK && !ArmsOnlyName(sActName);
+    quad->info.toucher.dmgFlags = special ? DMG_SLASH_GIANT : kDamage[sType == SINGLE ? sStyle : 0];
     quad->info.toucherFlags = TOUCH_ON | TOUCH_NEAREST;
     func_80090480(play, quad, &p->meleeWeaponInfo[1 + slot], &tip, &base);
 }
@@ -3911,8 +6311,27 @@ void HitWithBlade(PlayState* play, Player* p, int slot, Vec3f base, Vec3f tip) {
 struct Edge {
     Vec3f base, tip, wasBase, wasTip;
     u32 frame;
+    bool thrown;
 };
 Edge sEdges[2];
+
+// Ganon stops accepting collisions during the final blow. Test the same swept blade against his head.
+static bool ThrowHitGanonHead(const BossGanon2* ganon) {
+    Edge& edge = sEdges[0];
+    if (!edge.thrown || edge.frame + 1 != gPlayState->gameplayFrames) {
+        return false;
+    }
+    const Vec3f& at = ganon->unk_1B8;
+    Sphere16 head = { { (s16)at.x, (s16)at.y, (s16)at.z }, ganon->unk_464[0].dim.worldSphere.radius };
+    TriNorm tri;
+    Vec3f hit;
+    Math3D_TriNorm(&tri, &edge.wasBase, &edge.wasTip, &edge.tip);
+    if (Math3D_TriVsSphIntersect(&head, &tri, &hit)) {
+        return true;
+    }
+    Math3D_TriNorm(&tri, &edge.wasBase, &edge.tip, &edge.base);
+    return Math3D_TriVsSphIntersect(&head, &tri, &hit);
+}
 
 void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, float length, int slot) {
     Vec3f a = { start, 0, 0 }, b = { start + dir * length, 0, 0 }, wa, wb;
@@ -3969,13 +6388,17 @@ void DrawBlade(PlayState* play, Player* p, Gfx*& g, float start, float dir, floa
             sBladeMiddle = Lerp(wa, wb, 0.5f);
         }
     }
-    if (Edge& e = sEdges[slot]; e.frame != play->gameplayFrames) {
+    const bool thrown = slot == 0 && sThrow != HELD;
+    Edge& e = sEdges[slot];
+    if (e.frame != play->gameplayFrames) {
         const bool fresh = e.frame + 1 != play->gameplayFrames;
-        e = { wa, wb, fresh ? wa : e.base, fresh ? wb : e.tip, play->gameplayFrames };
+        e = { wa, wb, fresh ? wa : e.base, fresh ? wb : e.tip, play->gameplayFrames, thrown };
     }
-    if (sControl && (slot == 0 && sThrow != HELD ? true : sPhase == SWING || sAct == ATTACK)) {
-        b = { start + dir * length, 0, 0 };
-        Matrix_MultVec3f(&b, &wb);
+    if (sControl && (thrown || sPhase == SWING || sAct == ATTACK)) {
+        if (thrown) {
+            // Sweep from the last visible blade even on launch or when the other hand starts a swing.
+            p->meleeWeaponInfo[1] = { 1, e.wasTip, e.wasBase };
+        }
         HitWithBlade(play, p, slot, wa, wb);
     }
     // Camera position in the blade's own space (rotation and one even scale, so the transpose is most of the inverse).
@@ -4074,7 +6497,19 @@ bool Plain(const MtxF& m) {
 
 // Outside the namespace because OPEN_DISPS declares game functions where it is used.
 static void DrawFx(PlayState* play) {
-    if (sFx.empty() && sMarks.empty()) {
+    const u32 frame = play->gameplayFrames;
+    if (sGrip.target && sGrip.age > 0) {
+        const float neckUnit = kUnit * (sGrip.kind == GripKind::Paw      ? 1.55f
+                                        : sGrip.kind == GripKind::Rattle ? 1.0f
+                                                                         : 1.25f);
+        sGripTrail[frame % 4] = { sLeftHand, sGrip.neck, neckUnit, frame, true };
+    }
+    auto gripSource = [frame](u32 ticks) -> const GripSource* {
+        const auto& source = sGripTrail[(frame - ticks) % 4];
+        return source.valid && source.frame == frame - ticks ? &source : nullptr;
+    };
+    const bool gripping = gripSource(0) || gripSource(1) || gripSource(2);
+    if (sFx.empty() && sMarks.empty() && !sRage.level && sMinds.empty() && !gripping) {
         return;
     }
     static Vtx quad[4]; // two units across; the matrix does the rest
@@ -4137,6 +6572,85 @@ static void DrawFx(PlayState* play) {
     gDPSetRenderMode(g++, G_RM_PASS, G_RM_ZB_CLD_SURF2);
     const View& v = play->view;
     const Axes eye = Around({ v.lookAt.x - v.eye.x, v.lookAt.y - v.eye.y, v.lookAt.z - v.eye.z });
+    if (!sMinds.empty() && sTex.count("mind_glow") && sTex.count("rage_snowpuff2")) {
+        // force_touch.efx flashes blue once. confusion.efx keeps shedding violet sparks around the head.
+        for (const auto& entry : sMinds) {
+            const Actor* a = entry.first;
+            if (!a->draw || !a->update) {
+                continue;
+            }
+            Vec3f head = Middle(a);
+            head.y += a->id == ACTOR_EN_TEST ? 24.0f : 16.0f;
+            const int age = entry.second.age;
+            const auto& glow = sTex.at("mind_glow");
+            const auto& puff = sTex.at("rage_snowpuff2");
+            for (int i = 0; i < 12; i++) {
+                float t = (age - i % 8) / 9.0f;
+                if (t >= 0 && t < 1) {
+                    float r = (1.3f + t) * kUnit;
+                    Vec3f pos = Add(head, eye.f, -12.0f - 12.0f * t);
+                    pos = Add(pos, eye.r, cosf(i * 2.4f) * (5.0f + 9.0f * t));
+                    pos.y += sinf(i * 2.4f) * (4.0f + 10.0f * t) - 8.0f * t * t;
+                    draw(&glow, quad, pos, eye(0, r, 0), eye(0, 0, r), { 45, 185, 255, (u8)(255 * (1 - t)) }, i, &entry.second);
+                }
+            }
+            for (int i = 0; i < 13; i++) {
+                const bool spark = i >= 8;
+                const int tick = age - i * 2;
+                if (tick < 0) {
+                    continue;
+                }
+                const int life = spark ? 20 : 30;
+                const float t = (tick % life) / (float)life;
+                const float angle = i * 2.4f + tick / life * 1.75f;
+                const float r = spark ? 2.7f - t * 2.5f : 5.0f + 3.0f * t;
+                Vec3f pos = Add(head, eye.f, -9.0f);
+                pos = Add(pos, eye.r, cosf(angle) * (spark ? 6 + 13 * t : 5 + 4 * t));
+                pos.y += sinf(angle) * (spark ? 7 + 11 * t : 6 + 5 * t) + t * 4;
+                const Color_RGBA8 color = spark ? Color_RGBA8{ 184, 76, 255, (u8)(255 * (1 - t)) }
+                                               : Color_RGBA8{ (u8)(191 + 60 * t), (u8)(202 - 96 * t), 255,
+                                                              (u8)(88 * sinf(t * 3.14159265f)) };
+                draw(spark ? &glow : &puff, quad, pos, eye(0, r, 0), eye(0, 0, r), color, 20 + i, &entry.second);
+            }
+        }
+    }
+
+    if (sRage.level && sSwapped && sTex.count("rage_snowpuff2") && sTex.count("rage_caustic2") && sTex.count("rage_darkpuff")) {
+        // rage2.efx emits a group every 300 ms. Each particle keeps its own rotation, lifespan and delay.
+        auto noise = [](u32 seed) {
+            seed = (seed ^ (seed >> 16)) * 0x7FEB352Du;
+            seed = (seed ^ (seed >> 15)) * 0x846CA68Bu;
+            return (float)(seed >> 8) / 16777216.0f;
+        };
+        const int group = (int)(sRage.age / 300.0f);
+        for (int pass = 0; pass < 3; pass++) {
+            const bool smoke = pass == 0, caustic = pass == 2;
+            const Tex& tex = sTex[smoke ? "rage_darkpuff" : caustic ? "rage_caustic2" : "rage_snowpuff2"];
+            for (int n = std::max(0, group - 2); n <= group; n++) {
+                const u32 seed = (n + 1) * 97 + pass * 31;
+                const int count = (pass == 1 ? 3 : 2) + (noise(seed) > 0.5f);
+                for (int i = 0; i < count; i++) {
+                    const u32 id = seed + i * 7 + 1;
+                    const float delay = caustic ? i * 300.0f / count : noise(id) * 400.0f;
+                    const float life = (caustic ? 300.0f : 400.0f) + noise(id + 1) * (caustic ? 200.0f : 100.0f);
+                    const float t = (sRage.age - n * 300.0f - delay) / life;
+                    if (t <= 0.0f || t >= 1.0f) {
+                        continue;
+                    }
+                    const float width = caustic ? (36.0f + 12.0f * noise(id + 2)) * (1.0f - t)
+                                                : ((smoke ? 56.0f : 64.0f) + 8.0f * noise(id + 2)) * t;
+                    const float radius = width * k * 0.75f, angle = noise(id + 3) * 6.2831853f;
+                    const float x = cosf(angle) * radius, y = sinf(angle) * radius;
+                    const float alpha = caustic ? 0.36f * t : (smoke ? 0.38f : 1.0f) * (1.0f - t);
+                    const Vec3f at = Add(sBody[0], eye.f, (i == 0 ? -9.0f : 0.0f) * k);
+                    const Color_RGBA8 color = { (u8)(180 + 75 * noise(id + 4)), (u8)(caustic ? 130 * t : 0),
+                                                (u8)(caustic ? 160 * t : 0), (u8)(255.0f * alpha) };
+                    draw(&tex, quad, at, eye(0, x, y), eye(0, -y, x), color, id, &sRage);
+                }
+            }
+        }
+    }
+
     for (const Fx& f : sFx) {
         if (f.age < 0) {
             continue;
@@ -4162,6 +6676,43 @@ static void DrawFx(PlayState* play) {
         const float n = std::max(0.05f, sqrtf(s.x * s.x + s.y * s.y + s.z * s.z));
         draw(f.tex, quad, at, { d.x * half, d.y * half, d.z * half }, { s.x / n * size, s.y / n * size, s.z / n * size }, c, f.id,
              &sFx);
+    }
+    if (gripping && sTex.count("fx_push")) {
+        const Tex* smoke = &sTex.at("fx_push");
+        // Use just the alpha of the blue Push texture and tint it with Academy's 60:8:8 Grip color.
+        gDPPipeSync(g++);
+        gDPSetCombineLERP(g++, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, COMBINED, 0, 0, 0, COMBINED);
+        for (int tick = 0; tick < 3; ++tick) {
+            const auto* now = gripSource(tick);
+            if (!now) {
+                continue;
+            }
+            const auto* prev = gripSource(tick + 1);
+            // Sample CG_ForcePushBlur at 60 Hz without advancing the simulation on display frames.
+            for (int step = 0; step < (prev ? 3 : 1); ++step) {
+                const float age = (tick * 3 + step) / 60.0f;
+                const float t = age / 0.12f;
+                if (t >= 1.0f) {
+                    break;
+                }
+                const Color_RGBA8 red = { 255, 34, 34, (u8)roundf(60.0f * (1.0f - t)) };
+                for (int hand = 0; hand < 2; ++hand) {
+                    Vec3f at = hand ? now->hand : now->neck;
+                    if (prev) {
+                        at = Add(at, Add(hand ? prev->hand : prev->neck, at, -1.0f), step / 3.0f);
+                    }
+                    const float unit = hand ? k : now->neckUnit;
+                    // Move out of the mesh along the sightline without shifting the projected anchor.
+                    at = Add(at, Scaled(Add(v.eye, at, -1.0f), (hand ? 3.0f : 13.0f) * unit));
+                    for (int side : { -1, 1 }) {
+                        const float radius = (8.0f + 2.0f * t) * unit * side;
+                        const Vec3f pos = Add(at, eye.r, side * 55.0f * age * unit);
+                        const int id = 4 * step + 2 * hand + (side > 0);
+                        draw(smoke, quad, pos, eye(0, radius, 0), eye(0, 0, radius), red, id, now);
+                    }
+                }
+            }
+        }
     }
     gDPPipeSync(g++);
     POLY_XLU_DISP = g;
@@ -4212,6 +6763,10 @@ static void DrawGhosts(PlayState* play) {
 // What Force Sense makes of something: red for enemies, green for friends, blue for what is hidden or false, yellow for the
 // rest. Beginners only sense what lives or hides.
 static bool Sensed(PlayState* play, const Actor* a, Color_RGB8* color) {
+    // Don't paint false walls back over the revealed passage.
+    if ((a->flags & ACTOR_FLAG_REACT_TO_LENS) && play->roomCtx.curRoom.lensMode != LENS_MODE_HIDE_ACTORS) {
+        return false;
+    }
     const int level = PowerLevel(POWER_SENSE);
     const Grasp kind = GraspOf(a);
     if (a->category == ACTORCAT_ENEMY || a->category == ACTORCAT_BOSS || a->id == ACTOR_EN_SW) {
@@ -4587,6 +7142,9 @@ extern "C" s32 JediMode_Cuts(const ColliderInfo* weapon, const ColliderInfo* str
 // How much of a hurt gets through.
 extern "C" s32 JediMode_Hurt(s32 damage) {
     static const float kThrough[] = { 1.0f, 0.75f, 0.5f, 0.25f };
+    if (sRage.level && sActive && damage > 0) {
+        return std::min(damage / (2 * sRage.level), std::max(0, gSaveContext.health - 1));
+    }
     if (!sProtect || !sActive || damage <= 0) {
         return damage;
     }
@@ -4614,8 +7172,12 @@ extern "C" s32 JediMode_Struck(Player* p, s32 kind, f32 speed, f32 up, s16 yaw) 
         return true;
     }
     if (kind == PLAYER_HIT_RESPONSE_KNOCKBACK_LARGE && sAct != FLIP && sAct != ROLL) {
+        StopGrip(false);
         StopZap();
         StopHeal();
+        if (CastingRage()) {
+            sRooted = sCastHold = 0;
+        }
         sCast = nullptr;
         EndAct();
         const s16 off = yaw - ToBinang(sYaw);
@@ -4631,7 +7193,7 @@ extern "C" s32 JediMode_Struck(Player* p, s32 kind, f32 speed, f32 up, s16 yaw) 
     }
     Player_PlayVoiceSfx(p, NA_SE_VO_LI_DAMAGE_S);
     shove(damage < 5 && kind != PLAYER_HIT_RESPONSE_KNOCKBACK_SMALL ? 60.0f : 200.0f);
-    if (!spinning && !sZap && sThrow == HELD && sAct == NO_ACT) {
+    if (!spinning && !sZap && !sGrip.target && sThrow == HELD && sAct == NO_ACT) {
         StopSwing(p);
         sCast = Find(Rand_ZeroOne() < 0.5f ? "BOTH_PAIN2" : "BOTH_PAIN3");
         sCastFrame = 0.0f;
@@ -4724,119 +7286,7 @@ static void DrawTrail(PlayState* play, Gfx*& g, int hand, int slot) {
 constexpr int kLateSize = 512;
 static std::vector<Gfx*> sLate;
 
-// The shell of Force Protect: a green copy of him, puffed out past his own outline, with bright blotches swimming across it.
-// It is drawn solid. The screen as it was before is then laid back over it, more in some places and less in others.
-static void DrawShell(PlayState* play) {
-    Player* p = GET_PLAYER(play);
-    auto blotch = sTex.find("shell");
-    if (!sProtect || !sPoseValid || p == nullptr || gReusableFrameBuffer < 0 || blotch == sTex.end()) {
-        return;
-    }
-    static Vec3s joints[3][kLimbs];
-    static int turn = 0;
-    Vec3s* j = joints[turn = (turn + 1) % 3];
-    const float k = LINK_IS_ADULT ? 1.0f : 0.64f, body = BodyUnit();
-    j[0] = { (s16)(sPose.root.x * k), (s16)(sPose.root.y * k), (s16)(sPose.root.z * k) };
-    for (int l = 1; l < kLimbs; l++) {
-        j[l] = ToEuler(sPose.rot[l]);
-    }
-    const View& v = play->view;
-    const Vec3f at = { p->actor.world.pos.x, p->actor.world.pos.y + p->actor.shape.yOffset * p->actor.scale.y, p->actor.world.pos.z };
-    const Axes a = Around({ v.eye.x - at.x, v.eye.y - at.y - 35.0f * body, v.eye.z - at.z });
-    const float flat = std::max(0.01f, sqrtf(a.f.x * a.f.x + a.f.z * a.f.z)); // straight back, or his feet would sink into the ground
-    Vec3f middle = { at.x, at.y + 35.0f * body, at.z }, on;
-    f32 w;
-    SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &middle, &on, &w);
-    if (w <= 1.0f) {
-        return;
-    }
-    OPEN_DISPS(play->state.gfxCtx);
-    Gfx* g = POLY_XLU_DISP;
-    FB_CopyToFramebuffer(&g, 0, gReusableFrameBuffer, false, nullptr);
-    POLY_XLU_DISP = g;
-    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
-    gSPSegment(POLY_XLU_DISP++, 0x0C, (uintptr_t)D_80116280);
-    static const Color_RGB8 kTunic[] = { { 30, 105, 27 }, { 100, 20, 0 }, { 0, 60, 100 } };
-    const Color_RGB8 own = kTunic[std::clamp<int>(p->currentTunic, 0, 2)];
-    gDPSetEnvColor(POLY_XLU_DISP++, own.r, own.g, own.b, 255);
-    for (int i = 0; i < 9; i++) { // himself, then around his edge from behind
-        const float way = (float)i * (3.14159265f / 4.0f), out = i == 0 ? 0.0f : 2.0f * body, back = i == 0 ? 0.5f : -2.5f * body;
-        const float x = cosf(way) * out, y = sinf(way) * out;
-        gDPPipeSync(POLY_XLU_DISP++);
-        gDPSetFogColor(POLY_XLU_DISP++, 0, 255, 0, 0);
-        gSPFogFactor(POLY_XLU_DISP++, 0, i == 0 ? 115 : 250);
-        FrameInterpolation_RecordOpenChild(&sProtect, i);
-        Matrix_Push();
-        Matrix_SetTranslateRotateYXZ(at.x + a.f.x / flat * back + a.r.x * x + a.u.x * y, at.y + a.r.y * x + a.u.y * y,
-                                     at.z + a.f.z / flat * back + a.r.z * x + a.u.z * y, &p->actor.shape.rot);
-        Matrix_Scale(p->actor.scale.x, p->actor.scale.y, p->actor.scale.z, MTXMODE_APPLY);
-        POLY_XLU_DISP = SkelAnime_DrawFlex(play, p->skelAnime.skeleton, j, p->skelAnime.dListCount, GhostLimb, nullptr, nullptr, POLY_XLU_DISP);
-        Matrix_Pop();
-        FrameInterpolation_RecordCloseChild();
-    }
-    gDPPipeSync(POLY_XLU_DISP++);
-    const LightContext& air = play->lightCtx;
-    POLY_XLU_DISP = Gfx_SetFog2(POLY_XLU_DISP, air.fogColor[0], air.fogColor[1], air.fogColor[2], 0, air.fogNear, air.fogFar);
-
-    // A grid of points straight on the screen around him.
-    constexpr int kSide = 28;
-    const float aspect = std::max(1.0f, OTRGetAspectRatio()) / (4.0f / 3.0f);
-    const float high = 75.0f * body / (w * tanf(v.fovy * (3.14159265f / 360.0f))), wide = high * 0.75f;
-    const float cx = on.x / w, cy = on.y / w, t = sProtectAge * 0.001f;
-    const Tex& tex = blotch->second;
-    Vtx* vtx = (Vtx*)Graph_Alloc(play->state.gfxCtx, kSide * kSide * sizeof(Vtx));
-    for (int i = 0; i < kSide * kSide; i++) {
-        const float x = (float)(i % kSide) / (float)(kSide - 1) * 2.0f - 1.0f, y = (float)(i / kSide) / (float)(kSide - 1) * 2.0f - 1.0f;
-        const float sx = std::clamp(cx + x * wide, -aspect, aspect), sy = std::clamp(cy + y * high, -1.0f, 1.0f);
-        const float spin = t * 100.0f * (3.14159265f / 180.0f), sway = 0.12f * sinf(t * 0.6f * 6.2832f + (x + y) * 2.0f);
-        const float tx = x * cosf(spin) - y * sinf(spin) + sway, ty = x * sinf(spin) + y * cosf(spin) + sway;
-        const int px = (int)((0.5f + tx * 0.32f) * (float)tex.w) & (tex.w - 1), py = (int)((0.5f + ty * 0.32f) * (float)tex.h) & (tex.h - 1);
-        const float bright = (float)tex.data[(py * tex.w + px) * 4] / 255.0f;
-        vtx[i] = {};
-        vtx[i].v.ob[0] = (s16)(sx * 8000.0f), vtx[i].v.ob[1] = (s16)(sy * 8000.0f);
-        vtx[i].v.tc[0] = (s16)std::min(32767.0f, (0.5f + 0.5f * sx / aspect) * 512.0f * 32.0f);
-        vtx[i].v.tc[1] = (s16)std::min(32767.0f, (0.5f - 0.5f * sy) * 512.0f * 32.0f);
-        vtx[i].v.cn[0] = vtx[i].v.cn[1] = vtx[i].v.cn[2] = 255;
-        vtx[i].v.cn[3] = (u8)(255.0f * (0.42f - 0.42f * bright));
-    }
-    Matrix_Push();
-    Matrix_Scale(1.0f / 8000.0f, 1.0f / 8000.0f, 1.0f / 8000.0f, MTXMODE_NEW);
-    g = POLY_XLU_DISP;
-    gDPPipeSync(g++);
-    gSPMatrix(g++, (uintptr_t)&gMtxClear, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
-    gSPMatrix(g++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
-    Matrix_Pop();
-    gSPClearGeometryMode(g++, G_LIGHTING | G_FOG | G_CULL_BOTH | G_ZBUFFER | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR);
-    gSPSetGeometryMode(g++, G_SHADE | G_SHADING_SMOOTH);
-    gDPSetRenderMode(g++, G_RM_PASS, G_RM_CLD_SURF2);
-    gDPSetCombineLERP(g++, 0, 0, 0, TEXEL0, 0, 0, 0, SHADE, 0, 0, 0, COMBINED, 0, 0, 0, COMBINED);
-    gSPTexture(g++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
-    gDPSetTextureFilter(g++, G_TF_POINT);
-    gDPSetTextureImageFB(g++, 0, 0, 0, gReusableFrameBuffer);
-    gDPImageRectangle(g++, 0, 0, 0, 0, 0, 0, 0, 0, G_TX_RENDERTILE, 512, 512);
-    gDPSetTextureImageFB(g++, 0, 0, 0, gReusableFrameBuffer);
-    for (int y = 0; y < kSide - 1; y++) {
-        for (int x = 0; x < kSide - 1; x += 13) {
-            const int some = std::min(14, kSide - x);
-            gSPVertex(g++, (uintptr_t)&vtx[y * kSide + x], some, 0);
-            gSPVertex(g++, (uintptr_t)&vtx[(y + 1) * kSide + x], some, 14);
-            for (int q = 0; q < some - 1; q++) {
-                gSP2Triangles(g++, q, q + 1, q + 14, 0, q + 1, q + 15, q + 14, 0);
-            }
-        }
-    }
-    gDPPipeSync(g++);
-    gSPMatrix(g++, (uintptr_t)v.projectionPtr, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
-    gSPMatrix(g++, (uintptr_t)v.viewingPtr, G_MTX_NOPUSH | G_MTX_MUL | G_MTX_PROJECTION);
-    POLY_XLU_DISP = g;
-    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
-    CLOSE_DISPS(play->state.gfxCtx);
-}
-
 extern "C" void JediMode_DrawBlades(PlayState* play) {
-    if (sActive) {
-        DrawShell(play);
-    }
     if (sLate.empty()) {
         return;
     }
@@ -4850,7 +7300,7 @@ extern "C" void JediMode_DrawBlades(PlayState* play) {
     sLate.clear();
 }
 
-static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, int hand) {
+static void DrawHilt(PlayState* play, const char* hiltName) {
     const Hilt& h = sHilts[hiltName];
     OPEN_DISPS(play->state.gfxCtx);
     Gfx_SetupDL_25Xlu(play->state.gfxCtx);
@@ -4865,8 +7315,29 @@ static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, 
     gDPPipeSync(g++);
     POLY_XLU_DISP = g;
     Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
 
+static void DrawBeltHilts(PlayState* play) {
+    const float k = LINK_IS_ADULT ? 1.0f : kChildScale;
+    const Vec3s angles = ToEuler(BeltRotation());
+    for (int hand = 0; hand < (sType == DUAL ? 2 : 1); ++hand) {
+        const Vec3f at = BeltPosition(hand);
+        Matrix_Push();
+        Matrix_Translate(at.x, at.y, at.z, MTXMODE_APPLY);
+        Matrix_RotateZYX(angles.x, angles.y, angles.z, MTXMODE_APPLY);
+        Matrix_Scale(k, k, k, MTXMODE_APPLY);
+        DrawHilt(play, sType == STAFF ? "saber_dual_1" : "saber_1");
+        Matrix_Pop();
+    }
+}
+
+static void DrawHiltAndBlades(PlayState* play, Player* p, const char* hiltName, int hand) {
+    DrawHilt(play, hiltName);
+    const Hilt& h = sHilts[hiltName];
+    OPEN_DISPS(play->state.gfxCtx);
     // The blades wait until everything else see-through is drawn, or distant trees would paint over them.
+    Gfx* g;
     Gfx* const late = g = (Gfx*)Graph_Alloc(play->state.gfxCtx, kLateSize * sizeof(Gfx));
     gSPMatrix(g++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
     gSPClearGeometryMode(g++, G_LIGHTING | G_FOG | G_CULL_BOTH);
@@ -5025,8 +7496,20 @@ static void DrawSaber(PlayState* play, Player* p, const char* hiltName, int hand
     } else {
         Matrix_Translate(0.0f, LINK_IS_ADULT ? 300.0f : 200.0f, 0.0f, MTXMODE_APPLY);
         if (sPoseValid) {
+            if (hand == 0 && sStaffToss) {
+                const Vec3f& offset = sPose.staffOffset;
+                Matrix_Translate(offset.x, offset.y, offset.z, MTXMODE_APPLY);
+            }
             const Vec3s a = ToEuler(sPose.blade[hand]);
             Matrix_RotateZYX(a.x, a.y, a.z, MTXMODE_APPLY);
+        }
+        // Keep the rear blade clear of his chest and waist through the uppercut and return.
+        if (sType == STAFF && sFrom == BL && !sAir && !sCrouch && sSwing != nullptr && sTorso.clip == sSwing &&
+            (sPhase == WINDUP || sPhase == SWING || sPhase == RECOVER || sSwing == Find("BOTH_T7_TR_BL"))) {
+            const float room = LINK_IS_ADULT ? 6.9f : 5.2f;
+            ClearBall(hiltName, Lerp(sBody[0], sBody[1], 0.5f), room);
+            ClearBall(hiltName, sBody[1], room);
+            ClearBall(hiltName, sBody[0], room);
         }
         ClearHead(hiltName, hand);
         Matrix_Scale(k, k, k, MTXMODE_APPLY);
@@ -5182,6 +7665,27 @@ static void BeforeActor(void* ref, bool* should) {
             return;
         }
         AnswerHits(actor);
+        if (actor == sGrip.target && RunGrip(actor)) {
+            *should = false;
+            return;
+        }
+        if (actor == sAlly && CombatTarget(actor)) {
+            ResumeCombat(actor);
+        } else if (JediMode_MindAffected(actor) && MindReady(actor) && (actor->bgCheckFlags & BGCHECKFLAG_GROUND)) {
+            if (actor->id == ACTOR_EN_TEST) {
+                MindWalk((EnTest*)actor, gStalfosSlowAdvanceAnim);
+            } else if (actor->id == ACTOR_EN_ZF) {
+                MindWalk((EnZf*)actor, gZfWalkingAnim);
+            } else if (actor->id == ACTOR_EN_WF) {
+                MindWalk((EnWf*)actor, gWolfosRunningAnim);
+            } else if (actor->id == ACTOR_EN_IK) {
+                MindWalk((EnIk*)actor, gIronKnuckleWalkAnim);
+            } else if (actor->id == ACTOR_EN_GOMA) {
+                auto* g = (EnGoma*)actor;
+                EnGoma_SetupChasePlayer(g);
+                g->actionFunc = MindLarva;
+            }
+        }
         if (sStopRolling == actor && GraspOf(actor) == ROLLER) { // a push stops it just as a bomb does
             ((EnGo2*)actor)->collider.base.acFlags |= AC_HIT;
         }
@@ -5207,6 +7711,20 @@ static void BeforeActor(void* ref, bool* should) {
 }
 
 static void AfterActor(void* ref) {
+    auto* a = (Actor*)ref;
+    GripRecoveryCry(a);
+    if (JediMode_MindAffected(a) && !CombatTarget(a)) { // wandering
+        if (a->id == ACTOR_EN_TEST) {
+            ((EnTest*)a)->headRot.y = 0;
+        } else if (a->id == ACTOR_EN_ZF) {
+            ((EnZf*)a)->headRot = 0;
+        } else if (a->id == ACTOR_EN_WF) {
+            ((EnWf*)a)->unk_4D4.y = 0;
+        } else if (a->id == ACTOR_EN_GOMA) {
+            auto* g = (EnGoma*)a;
+            g->eyeYaw = g->eyePitch = 0;
+        }
+    }
     if (sRealShield >= 0 && gPlayState != nullptr) {
         GET_PLAYER(gPlayState)->currentShield = sRealShield;
         sRealShield = -1;
@@ -5216,16 +7734,44 @@ static void AfterActor(void* ref) {
     }
 }
 
-// Between the last tick's hits and this one's updates: decides whether the world moves this time.
+static void RageHits(Player* p) {
+    // Scale only confirmed saber hits, after the enemy's own damage table has handled armor and immunity.
+    if (p != nullptr && sControl && sAct != KICK && (sRage.level || sRage.recovery > 0.0f)) {
+        Actor* last = nullptr;
+        for (const ColliderQuad& q : p->meleeWeaponQuads) {
+            Actor* target = q.base.at;
+            if ((q.base.atFlags & (AT_HIT | AT_BOUNCED)) != AT_HIT || target == nullptr || target == last ||
+                (target->category != ACTORCAT_ENEMY && target->category != ACTORCAT_BOSS) || !target->colChkInfo.damage) {
+                continue;
+            }
+            last = target;
+            auto& damage = target->colChkInfo.damage;
+            if (sRage.level) {
+                const int bonus = sRage.level == 3 ? 2 : 1;
+                damage = (u8)std::min(255, damage + bonus);
+            } else {
+                damage = (u8)std::max(1, damage / 2);
+            }
+        }
+    }
+}
+
+// Decide whether the world should move between the last tick's hits and this tick's updates.
 extern "C" void JediMode_BeginTick(PlayState* play) {
+    PrepareForcePool(false);
+    UpdateForceCapacity();
     const CollisionCheckContext& c = play->colChkCtx;
     sLastAC.assign(c.colAC, c.colAC + c.colACCount);
     sLastOC.assign(c.colOC, c.colOC + c.colOCCount);
     sSlowed.clear();
     Player* p = GET_PLAYER(play);
-    const bool want = sSpeed && sActive && p != nullptr && !Busy(p) && play->msgCtx.msgMode == MSGMODE_NONE &&
+    RageHits(p);
+    const float rageScale = sRage.level ? kSpeedScale[sRage.level - 1] : 1.0f;
+    const float scale = std::min(sSpeed ? sSpeedScale : 1.0f, rageScale);
+    const bool want = scale < 1.0f && sActive && p != nullptr && !Busy(p) && play->msgCtx.msgMode == MSGMODE_NONE &&
                       play->csCtx.state == CS_STATE_IDLE;
-    if (want && !sSlowing) {
+    if (want && (!sSlowing || sWorldAt > 0.999f)) {
+        sScale = scale;
         sSlowing = true;
         sWorldAt = 1.0f;
     } else if (!want && sWorldAt > 0.999f) {
@@ -5236,11 +7782,12 @@ extern "C" void JediMode_BeginTick(PlayState* play) {
         sWorldRuns = sWorldAt + sScale > 1.001f;
         sWorldAt += sScale - (sWorldRuns ? 1.0f : 0.0f);
     }
+    UpdateMinds();
 }
 
 // How the pictures between ticks should move something: 0 straight, 1 swinging as Link's limbs do, 2 spinning in place.
 extern "C" s32 JediMode_ArcKind(const void* key) {
-    if (key == &sThrowSpin) {
+    if (key == &sThrowSpin || (sGrip.target && key == sGrip.target)) {
         return 2;
     }
     return sPoseValid && gPlayState != nullptr && key == GET_PLAYER(gPlayState) ? 1 : 0;
@@ -5269,6 +7816,37 @@ extern "C" f32 JediMode_WorldStep(f32 step) {
 extern "C" s32 JediMode_IsSlowed(const void* key) {
     const u8 *at = (const u8*)key, *first = (const u8*)sEffectSsInfo.table;
     return sSlowing && (sSlowed.count(key) != 0 || (at >= first && at < first + sEffectSsInfo.tableSize * sizeof(EffectSs)));
+}
+
+extern "C" s32 JediMode_UsesForceEnergy(void) {
+    return sLoaded && FairyProgression(gSaveContext.ship.quest.id);
+}
+
+extern "C" s32 JediMode_ArrowEnergy(void) {
+    return JediMode_UsesForceEnergy() ? static_cast<s32>(sForce) : gSaveContext.magic;
+}
+
+extern "C" s32 JediMode_VisitFairy(PlayState* play, s32 fountain) {
+    if (play->sceneNum != SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC || fountain < 0 ||
+        fountain >= (s32)ARRAY_COUNT(kForceFountains)) {
+        return false;
+    }
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("TimeSavers.SkipMiscInteractions"), 0)) {
+        return true;
+    }
+
+    // In the short path there is no actor reward frame. Claim once and skip the vanilla item queue.
+    const bool first = !ClaimedFairy(fountain);
+    GrantFairyEnergy(fountain);
+    if (first) {
+        static constexpr u16 messages[] = { 0x00E4, 0x00E8, 0x00E9 };
+        Message_StartTextbox(play, messages[fountain], nullptr);
+    }
+    return false;
+}
+
+extern "C" s32 JediMode_SenseActive(void) {
+    return sSense && sForce > 0.0f && JediMode_IsActive();
 }
 
 extern "C" s32 JediMode_IsActive(void) {
@@ -5341,7 +7919,7 @@ extern "C" s16 JediMode_MinimapLift(void) {
 extern "C" s32 JediMode_EquipValue(s32 row) {
     if (JediMode_IsActive()) {
         if (row == EQUIP_TYPE_SWORD) {
-            return sType + 1;
+            return (sMenuSaber >= 0 ? sMenuSaber : sType) + 1;
         }
         if (row == EQUIP_TYPE_SHIELD) {
             return 0;
@@ -5351,9 +7929,8 @@ extern "C" s32 JediMode_EquipValue(s32 row) {
 }
 
 extern "C" void JediMode_SelectSaber(s32 type) {
-    if (gPlayState != nullptr && type >= 0 && type < BLADE_TYPE_MAX) {
-        SetType(type, GET_PLAYER(gPlayState));
-        sLit = true;
+    if (JediMode_IsActive() && type >= 0 && type < BLADE_TYPE_MAX) {
+        sMenuSaber = type;
     }
 }
 
@@ -5409,6 +7986,33 @@ static bool FindCrosshair(PlayState* play, Vec3f* at, Color_RGBA8* color) {
     return true;
 }
 
+// Packs made before Grip have the cast animations but no icon or caption.
+static void PrepareGripIcon() {
+    if (sTex.count("power_grip") && sTex.count("powername_grip")) {
+        return;
+    }
+    static const char* hand[] = { "       ##       ", "    ## ## ##    ", "    ## ## ## ## ", " ## ## ## ## ## ",
+                                  " ## ## ## ## ## ", " ## ## ## ## ## ", " ##          ## ", "  ## ####### ## ",
+                                  "  ###     ## ## ", "  ##  ####   ## ", "   ##     # ##  ", "    ##     ##   ",
+                                  "     #######    ", "     ##   ##    ", "     ##   ##    ", "                " };
+    static const char* title[] = { " ###  ####  ##### #### ", "#   # #   #   #   #   #", "#     #   #   #   #   #",
+                                   "# ### ####    #   #### ", "#   # # #     #   #    ", "#   # #  #    #   #    ",
+                                   " ###  #   # ##### #    " };
+    alignas(8) static Color_RGBA8 icon[16 * 16]{}, label[46 * 14]{};
+    for (int i = 0; i < 256; ++i) {
+        if (hand[i / 16][i % 16] == '#') {
+            icon[i] = { 255, 85, 78, 255 };
+        }
+    }
+    for (int i = 0; i < 46 * 14; ++i) {
+        if (title[i / 92][i % 46 / 2] == '#') {
+            label[i] = { 255, 255, 255, 255 };
+        }
+    }
+    sTex.try_emplace("power_grip", Tex{ 16, 16, (u8*)icon });
+    sTex.try_emplace("powername_grip", Tex{ 46, 14, (u8*)label });
+}
+
 // The powers he knows in a row, the chosen one large in the middle. It goes away by itself.
 static void DrawPowers(Gfx*& g, u8 alpha) {
     if (sPowerShow == 0 || PowerLevel(sPower) == 0) {
@@ -5418,6 +8022,7 @@ static void DrawPowers(Gfx*& g, u8 alpha) {
     for (int i = 0; i < POWER_MAX; i++) {
         count += PowerLevel(i) > 0;
     }
+    PrepareGripIcon();
     const Color_RGBA8 white = { 255, 255, 255, alpha };
     auto pic = [&](const std::string& name, float x, float y, float w, float h, const Color_RGBA8& c) {
         if (auto it = sTex.find(name); it != sTex.end()) {
@@ -5434,8 +8039,8 @@ static void DrawPowers(Gfx*& g, u8 alpha) {
             }
         }
     };
-    row(-1, count > 6 ? 3 : (count - 1) / 2);
-    row(1, count > 6 ? 3 : count - 1 - (count - 1) / 2);
+    row(-1, (count - 1) / 2);
+    row(1, count / 2);
     pic(std::string("power_") + kPowerId[sPower], 290.0f, 410.0f, 60.0f, 60.0f, white);
     if (auto it = sTex.find(std::string("powername_") + kPowerId[sPower]); it != sTex.end()) {
         DrawPic(g, it->second, 320.0f - (float)it->second.w * 0.5f, 456.0f, (float)it->second.w, (float)it->second.h, { 144, 169, 200, alpha });
@@ -5463,7 +8068,8 @@ static void DrawHealthBars(PlayState* play, Gfx*& g, u8 alpha) {
                 continue;
             }
             const float x = 320.0f + 320.0f * on.x / w - 25.0f, y = 240.0f - 240.0f * on.y / w - 5.0f;
-            const float full = std::clamp((float)a->colChkInfo.health / (float)most->second.second, 0.0f, 1.0f) * 48.0f;
+            const float hp = (float)a->colChkInfo.health - (sGripHalf.count(a) ? 0.5f : 0.0f);
+            const float full = std::clamp(hp / (float)most->second.second, 0.0f, 1.0f) * 48.0f;
             DrawPic(g, white->second, x, y, 50.0f, 5.0f, { 0, 0, 0, alpha });
             if (full >= 1.0f) {
                 DrawPic(g, white->second, x + 1.0f, y + 1.0f, full, 3.0f, { 255, 0, 0, alpha });
@@ -5495,9 +8101,10 @@ extern "C" void JediMode_DrawHud(PlayState* play) {
     DrawPic(g, sTex["hud_frame"], right - 112.0f, top, 112.0f, 112.0f, white);
     static const float kTics[4][2] = { { -65.0f, -5.0f }, { -89.0f, 4.0f }, { -109.0f, 24.0f }, { -119.0f, 48.0f } };
     const bool flash = sForceFlash > 0;
-    float value = sForce; // four arcs of 25, emptied from the top; the one in between fades
-    for (int i = 3; i >= 0 && value > 0.0f; i--, value -= 25.0f) {
-        const u8 a = (u8)((float)alpha * std::min(1.0f, value / 25.0f)), rest = flash ? 0 : 255;
+    const float perArc = sForceMax / 4.0f;
+    float value = sForce;
+    for (int i = 3; i >= 0 && value > 0.0f; i--, value -= perArc) {
+        const u8 a = (u8)((float)alpha * std::min(1.0f, value / perArc)), rest = flash ? 0 : 255;
         DrawPic(g, sTex["hud_tic" + std::to_string(i + 1)], right + kTics[i][0], top + kTics[i][1], 56.0f, 56.0f, { 255, rest, rest, a });
     }
     const std::string power = std::to_string((int)sForce);
@@ -5539,13 +8146,212 @@ extern "C" s32 JediMode_IsPosing(Player* player) {
     return sPoseValid && gPlayState != nullptr && player == GET_PLAYER(gPlayState);
 }
 
+// Draw Rage and Protect on the same triangles and interpolated joint matrices as the visible player.
+struct PowerSurface {
+    Mtx* joints = nullptr;
+    Vec3f center;
+    const Tex* tex = nullptr;
+    float sn, cs, size, scaleS, scaleT, scrollS, scrollT;
+    float spinSin, spinCos, thickness, phase;
+    bool shield;
+} sSurface;
+
+static void BeginPowerSurface(PlayState* play, Player* player) {
+    sSurface = {};
+    const auto it = sTex.find(sProtect ? "shell" : "rage_body");
+    if (!play->flexLimbOverrideMTX || !player->skelAnime.skeleton || it == sTex.end()) {
+        return;
+    }
+    sSurface.tex = &it->second;
+    sSurface.shield = sProtect;
+    sSurface.joints = *play->flexLimbOverrideMTX;
+    MtxF root;
+    Matrix_Get(&root);
+    sSurface.center = { root.xw, root.yw, root.zw };
+    sSurface.cs = Math_CosS(player->actor.shape.rot.y);
+    sSurface.sn = Math_SinS(player->actor.shape.rot.y);
+    sSurface.size = 1.0f / (76.0f * BodyUnit());
+    if (sProtect) {
+        // Move the shield along the mesh normals. No part of the background is copied or blended.
+        const float t = sProtectAge * 0.001f;
+        const bool light = PowerLevel(POWER_PROTECT) == 1;
+        const float spin = t * (light ? 200.0f : 100.0f) * (3.14159265f / 180.0f);
+        sSurface.spinSin = sinf(spin);
+        sSurface.spinCos = cosf(spin);
+        sSurface.phase = t * 0.6f * 6.2831853f;
+        sSurface.thickness = (light ? 0.75f : 1.3f + 0.45f * sinf(t * 6.2831853f)) * BodyUnit() / (0.01f * 127.0f);
+        return;
+    }
+    // Academy alternates electric and fullbodyelectric2, both scrolling at (0.5, 1) before scaling.
+    const float t = sRage.age * 0.001f;
+    const bool reverse = (((u32)(sRage.age / 50.0f) * 2654435769u) >> 31) != 0;
+    sSurface.scaleS = reverse ? -2.0f : 3.0f;
+    sSurface.scaleT = reverse ? -3.5f : 4.5f;
+    sSurface.scrollS = remainderf(0.5f * t * sSurface.scaleS, 1.0f);
+    sSurface.scrollT = remainderf(t * sSurface.scaleT, 1.0f);
+}
+
+static void PowerVertex(Vtx& v, MtxF& m, const Vec3f& origin, const Tex& tex) {
+    Vec3f local = { (float)v.v.ob[0], (float)v.v.ob[1], (float)v.v.ob[2] }, pos;
+    Matrix_MultVec3fExt(&local, &pos, &m);
+    const float dx = pos.x - origin.x, dz = pos.z - origin.z;
+    const float x = dx * sSurface.cs - dz * sSurface.sn, z = dx * sSurface.sn + dz * sSurface.cs;
+    const float y = pos.y - origin.y;
+    if (sSurface.shield) {
+        const float a = (x + z * 0.4f) * sSurface.size, b = y * sSurface.size;
+        const float sway = 0.12f * sinf(sSurface.phase + (a + b) * 2.0f);
+        const float u = 0.5f + a * sSurface.spinCos - b * sSurface.spinSin + sway;
+        const float w = 0.5f + a * sSurface.spinSin + b * sSurface.spinCos + sway;
+        v.v.tc[0] = (s16)std::clamp(u * tex.w * 32.0f, -32767.0f, 32767.0f);
+        v.v.tc[1] = (s16)std::clamp(w * tex.h * 32.0f, -32767.0f, 32767.0f);
+        for (int i = 0; i < 3; i++) {
+            v.v.ob[i] += (s16)((s8)v.v.cn[i] * sSurface.thickness);
+        }
+        return;
+    }
+    const float u = (x + z * 0.52f + y * 0.23f) * sSurface.size;
+    const float w = (y - x * 0.18f + z * 0.31f) * sSurface.size;
+    v.v.tc[0] = (s16)std::clamp((u * sSurface.scaleS + sSurface.scrollS) * tex.w * 32.0f, -32767.0f, 32767.0f);
+    v.v.tc[1] = (s16)std::clamp((w * sSurface.scaleT + sSurface.scrollT) * tex.h * 32.0f, -32767.0f, 32767.0f);
+}
+
+// Keep only geometry from a stock limb. Its original material, vertex data and display list stay untouched.
+static bool PowerGeometry(PlayState* play, Player* player, Gfx*& g, const Gfx* list, size_t count, Mtx* matrix, const Tex& tex) {
+    MtxF joint;
+    Matrix_MtxToMtxF(matrix, &joint);
+    gSPMatrix(g++, matrix, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+    bool drawn = false;
+    for (size_t i = 0; i < count; i++) {
+        const auto& cmd = list[i].words;
+        const u8 op = (u8)(cmd.w0 >> 24);
+        if (op == G_ENDDL) {
+            return drawn;
+        }
+        if (op == G_MTX) {
+            const u32 offset = (u32)cmd.w1 & 0xFFFFFE;
+            if ((cmd.w1 >> 24) != 0x0D || offset % sizeof(Mtx) != 0 || offset / sizeof(Mtx) >= player->skelAnime.dListCount) {
+                return false;
+            }
+            matrix = sSurface.joints + offset / sizeof(Mtx);
+            Matrix_MtxToMtxF(matrix, &joint);
+            gSPMatrix(g++, matrix, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        } else if (op == G_VTX_OTR_HASH) {
+            if (++i >= count) {
+                return false;
+            }
+            const auto& ref = list[i].words;
+            const auto vertices = ResourceLoad(((uint64_t)ref.w0 << 32) | (u32)ref.w1);
+            if (!vertices) {
+                return false;
+            }
+            const uintptr_t base = (uintptr_t)vertices->GetRawPointer();
+            const size_t bytes = vertices->GetPointerSize();
+            const size_t offset = cmd.w1 > 0xFFFFF ? cmd.w1 - base : cmd.w1;
+            const int n = (cmd.w0 >> 12) & 255, first = ((cmd.w0 >> 1) & 127) - n;
+            if (!base || n <= 0 || first < 0 || first + n > 32 || offset > bytes || n * sizeof(Vtx) > bytes - offset) {
+                return false;
+            }
+            Vtx* v = (Vtx*)Graph_Alloc(play->state.gfxCtx, n * sizeof(Vtx));
+            memcpy(v, (const void*)(base + offset), n * sizeof(Vtx));
+            for (int k = 0; k < n; k++) {
+                PowerVertex(v[k], joint, sSurface.center, tex);
+            }
+            gSPVertex(g++, (uintptr_t)v, n, first);
+        } else if (op == G_TRI1 || op == G_TRI2 || op == G_QUAD || op == G_TRI1_OTR || op == G_TRI1_WIDE) {
+            *g++ = list[i];
+            drawn = true;
+        } else if (op == G_SETTIMG_OTR_HASH || op == G_DL_OTR_HASH || op == G_MARKER || op == G_MOVEMEM_OTR) {
+            i++;
+        } else if (op == G_VTX || op == G_VTX_OTR_FILEPATH || op == G_VTX_WIDE || op == G_MTX_OTR || op == G_BRANCH_Z_OTR) {
+            return false;
+        }
+    }
+    return false;
+}
+
+static void DrawPowerLimb(PlayState* play, Player* player, int limb) {
+    if (limb == PLAYER_LIMB_ROOT) {
+        BeginPowerSurface(play, player);
+        return;
+    }
+    if (!sSurface.joints || !play->flexLimbOverrideMTX || limb == PLAYER_LIMB_SHEATH || limb <= 0 || limb >= PLAYER_LIMB_MAX) {
+        return;
+    }
+    const int lod = sDListsLodOffset != 0 && !CVarGetInteger(CVAR_ENHANCEMENT("DisableLOD"), 0);
+    auto* part = (LodLimb*)player->skelAnime.skeleton[limb - 1];
+    if (!part || !player->leftHandDLists || !player->rightHandDLists || !player->waistDLists) {
+        return;
+    }
+    Gfx* path = part->dLists[lod];
+    if (limb == PLAYER_LIMB_L_HAND) {
+        path = player->leftHandDLists[lod * 2];
+    } else if (limb == PLAYER_LIMB_R_HAND) {
+        path = player->rightHandDLists[lod * 2];
+    } else if (limb == PLAYER_LIMB_WAIST) {
+        path = player->waistDLists[lod * 2];
+    }
+    Mtx* next = *play->flexLimbOverrideMTX;
+    if (next <= sSurface.joints || next > sSurface.joints + player->skelAnime.dListCount || !ResourceMgr_OTRSigCheck((char*)path)) {
+        return;
+    }
+    const auto res = ResourceLoad((const char*)path);
+    if (!res || !res->GetInitData() || res->GetInitData()->IsCustom) {
+        return;
+    }
+    const auto* list = (const Gfx*)res->GetRawPointer();
+    const size_t count = res->GetPointerSize() / sizeof(Gfx);
+    if (list == nullptr || count > 2048) {
+        return;
+    }
+    const Tex& tex = *sSurface.tex;
+    OPEN_DISPS(play->state.gfxCtx);
+    Gfx* begin = POLY_XLU_DISP;
+    Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    Gfx* g = POLY_XLU_DISP;
+    gSPClearGeometryMode(g++, G_LIGHTING | G_FOG | G_CULL_BOTH | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR);
+    if (sSurface.shield) {
+        gSPSetGeometryMode(g++, G_ZBUFFER | G_CULL_BACK);
+        gDPSetRenderMode(g++, G_RM_PASS, G_RM_ZB_XLU_SURF2);
+        const u8 alpha = PowerLevel(POWER_PROTECT) == 1 ? 128 : 230;
+        gDPSetPrimColor(g++, 0, 0, 0, 255, 0, alpha);
+    } else {
+        gSPSetGeometryMode(g++, G_ZBUFFER);
+        gDPSetRenderMode(g++, G_RM_PASS, G_RM_ZB_XLU_DECAL2);
+        gDPSetPrimColor(g++, 0, 0, 255, 6, 0, 255);
+    }
+    gDPSetCombineMode(g++, G_CC_MODULATEIA_PRIM, G_CC_PASS2);
+    gSPTexture(g++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
+    const int mask = tex.w == 256 ? 8 : 7;
+    gDPLoadTextureTile(g++, (uintptr_t)tex.data, G_IM_FMT_RGBA, G_IM_SIZ_32b, tex.w, tex.h, 0, 0, tex.w - 1, tex.h - 1,
+                       0, G_TX_WRAP, G_TX_WRAP, mask, mask, G_TX_NOLOD, G_TX_NOLOD);
+    if (PowerGeometry(play, player, g, list, count, next - 1, tex)) {
+        gDPPipeSync(g++);
+        POLY_XLU_DISP = g;
+        Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+    } else {
+        POLY_XLU_DISP = begin;
+    }
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
 extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex) {
-    if (limbIndex == PLAYER_LIMB_ROOT && sActive && player == GET_PLAYER(play) && player->actor.scale.y > 0.0f) {
+    const bool drawAtHand = sGrip.target && sSwapped && player == GET_PLAYER(play);
+    const bool drawAtChest = !drawAtHand && sRage.level && sSwapped && player == GET_PLAYER(play);
+    if (!drawAtHand && !drawAtChest && limbIndex == PLAYER_LIMB_ROOT && sActive && player == GET_PLAYER(play) &&
+        player->actor.scale.y > 0.0f) {
         DrawFx(play);
+    }
+    if (limbIndex == PLAYER_LIMB_WAIST && sActive && play == gPlayState && player == GET_PLAYER(play) &&
+        player->actor.scale.y > 0.0f && OnBelt() && play->csCtx.state == CS_STATE_IDLE &&
+        (sSwapped || sItem || HandsOccupied(player) || (player->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR))) {
+        DrawBeltHilts(play);
     }
     // sSwapped is only set for the real player, so pause-screen and Dark Link drawing are unaffected.
     if (!sSwapped || player != GET_PLAYER(play) || player->actor.scale.y < 0.0f) {
         return;
+    }
+    if ((sRage.level || sProtect) && sPoseValid) {
+        DrawPowerLimb(play, player, limbIndex);
     }
     if (limbIndex == PLAYER_LIMB_ROOT) {
         sHeadKnown = false;
@@ -5554,6 +8360,9 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
         Vec3f chest = { 1100.0f * k, 0.0f, 0.0f }, belly = { 300.0f * k, 0.0f, 0.0f };
         Matrix_MultVec3f(&chest, &sBody[0]);
         Matrix_MultVec3f(&belly, &sBody[1]);
+        if (drawAtChest) {
+            DrawFx(play);
+        }
     } else if (limbIndex == PLAYER_LIMB_R_SHIN || limbIndex == PLAYER_LIMB_L_SHIN) {
         Vec3f knee = { 0.0f, 0.0f, 0.0f };
         Matrix_MultVec3f(&knee, &sBody[limbIndex == PLAYER_LIMB_R_SHIN ? 2 : 3]);
@@ -5571,12 +8380,17 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
     if (limbIndex == PLAYER_LIMB_R_HAND) {
         Vec3f grip = { 0.0f, 300.0f, 0.0f };
         Matrix_MultVec3f(&grip, &sHandPos);
-        PlaceGuard(play, player);
-        DrawSaber(play, player, sType == STAFF ? "saber_dual_1" : "saber_1", 0);
+        if (!OnBelt()) {
+            PlaceGuard(play, player);
+            DrawSaber(play, player, sType == STAFF ? "saber_dual_1" : "saber_1", 0);
+        }
     } else if (limbIndex == PLAYER_LIMB_L_HAND) {
         Vec3f palm = { 300.0f, 0.0f, 0.0f };
         Matrix_MultVec3f(&palm, &sLeftHand);
-        if (sType == DUAL) {
+        if (drawAtHand) {
+            DrawFx(play);
+        }
+        if (sType == DUAL && !OnBelt()) {
             DrawSaber(play, player, "saber_1", 1);
         }
     }
@@ -5584,12 +8398,157 @@ extern "C" void JediMode_PostLimbDraw(PlayState* play, Player* player, s32 limbI
 
 static void Register() {
     sLoaded = Load();
+    // Use the intensity of each effect as coverage for the port's alpha blender.
+    for (const char* name : { "rage_body", "shell" }) {
+        const auto it = sTex.find(name);
+        if (!sLoaded || it == sTex.end()) {
+            continue;
+        }
+        const bool shield = it->first == "shell";
+        const Tex& body = it->second;
+        for (int i = 0; i < body.w * body.h; i++) {
+            u8* pixel = body.data + i * 4;
+            pixel[3] = shield ? (u8)(92 + pixel[0] * 3 / 5) : pixel[0];
+            pixel[0] = pixel[1] = pixel[2] = 255;
+        }
+    }
+    COND_HOOK(OnOpenText, sLoaded, OpenForceText);
+    COND_VB_SHOULD(VB_GOHMA_STUN_FROM_EYE_HIT, sLoaded, {
+        auto* gohma = va_arg(args, BossGoma*);
+        auto* hit = va_arg(args, ColliderInfo*);
+        if ((gohma->actor.bgCheckFlags & BGCHECKFLAG_GROUND) && gohma->actionFunc != BossGoma_WallClimb &&
+            gohma->actionFunc != BossGoma_FloorDamaged && JediMode_IsSaber(hit)) {
+            *should = true;
+        }
+    });
+    COND_VB_SHOULD(VB_GANON_HIT_WITH_MASTER_SWORD, sLoaded, {
+        auto* ganon = va_arg(args, BossGanon2*);
+        auto* hit = va_arg(args, ColliderInfo*);
+        // After the sword pickup, every saber stance counts for Ganon's Master Sword checks.
+        if (ganon->unk_334 && JediMode_IsSaber(hit)) {
+            *should = true;
+        }
+    });
+    COND_VB_SHOULD(VB_GANON_TAKE_FINAL_BLOW, sLoaded, {
+        auto* ganon = va_arg(args, BossGanon2*);
+        const bool swing = sPhase == SWING || sAct == ATTACK;
+        if (ganon->unk_334 && JediMode_IsControlling() && sLit && sExtend >= 1.0f &&
+            ((swing && (sThrow == HELD || sType == DUAL)) || ThrowHitGanonHead(ganon))) {
+            *should = true;
+        }
+    });
+    COND_VB_SHOULD(VB_PLAY_GREAT_FAIRY_REWARD_CS, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            auto* fairy = va_arg(args, BgDyYoseizo*);
+            *should = !ClaimedFairy(fairy->fountainType);
+            fairy->givingSpell = *should;
+        }
+    });
+    COND_VB_SHOULD(VB_GIVE_GREAT_FAIRY_UPGRADE, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            auto* fairy = va_arg(args, BgDyYoseizo*);
+            *should = false;
+            if (!fairy->healing) {
+                fairy->healing = true;
+                GrantFairyEnergy(fairy->fountainType);
+                Interface_ChangeHudVisibilityMode(9);
+            }
+        }
+    });
+    COND_VB_SHOULD(VB_HAVE_MAGIC_UPGRADE, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            *should = ClaimedFairy(0);
+        }
+    });
+    COND_VB_SHOULD(VB_USE_MAGIC_METER, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            *should = false;
+        }
+    });
+    COND_VB_SHOULD(VB_FILL_MAGIC_METER, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            *should = false;
+            RefillForce();
+        }
+    });
+    COND_VB_SHOULD(VB_CHANGE_MAGIC, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            PlayState* play = va_arg(args, PlayState*);
+            const int amount = va_arg(args, int);
+            const int type = va_arg(args, int);
+            s32* result = va_arg(args, s32*);
+            *result = ChangeForceEnergy(play, amount, type);
+            *should = false;
+        }
+    });
+    COND_VB_SHOULD(VB_HAVE_MAGIC_FOR_LENS, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            *should = sForce >= 1.0f;
+        }
+    });
+    COND_VB_SHOULD(VB_CONSUME_LENS_MAGIC, sLoaded, {
+        if (JediMode_UsesForceEnergy()) {
+            *should = false;
+            SpendForce(1, 1);
+        }
+    });
+
+    COND_VB_SHOULD(VB_SHOW_CUTSCENE_TEXTBOX, sLoaded, {
+        if (va_arg(args, int) == 0x00DD && UseForceFairyDialogue()) {
+            *should = false; // Omit the Spin Attack tutorial without changing reward timing.
+        }
+    });
+    COND_VB_SHOULD(VB_SET_TEXT_COLOR, sLoaded, {
+        auto* msg = va_arg(args, MessageContext*);
+        if (va_arg(args, int) == kForceTextColor && JediMode_UsesForceEnergy() &&
+            gSaveContext.language == LANGUAGE_ENG) {
+            msg->textColorR = 78;
+            msg->textColorG = 112;
+            msg->textColorB = 255;
+            *should = false;
+        }
+    });
+    COND_VB_SHOULD(VB_USE_DOUBLE_DEFENSE, sLoaded, {
+        if (FairyProgression(va_arg(args, int))) {
+            *should = false;
+        }
+    });
+    COND_HOOK(OnLoadGame, sLoaded, [](int32_t) {
+        sFillForceOnLoad = true;
+        sUsingForcePool = false;
+    });
     COND_HOOK(OnGameStateMainStart, sLoaded, FilterInput);
     COND_HOOK(ShouldActorUpdate, sLoaded, BeforeActor);
     COND_HOOK(OnActorUpdate, sLoaded, AfterActor);
+    COND_HOOK(OnActorDestroy, sLoaded, [](void* ref) {
+        sGripCry.erase((Actor*)ref);
+        sGripHalf.erase((Actor*)ref);
+        sMostHealth.erase((Actor*)ref);
+        if (ref == sGrip.target) {
+            sGrip = {};
+            if (sCast == Find("BOTH_FORCEGRIP_HOLD")) {
+                sCast = nullptr;
+            }
+        }
+        if (auto* t = FindThrown((Actor*)ref); t && t->fromGrip) {
+            t->actor = nullptr;
+            t->fromGrip = false;
+        }
+        RemoveCombatant((Actor*)ref);
+    });
     COND_HOOK(OnSceneInit, sLoaded, [](int16_t) {
+        PrepareForcePool(true);
+        sMinds.clear();
+        EndAlliance();
+        sDuelWeapons.clear();
+        sDuelContact.clear();
+        sDuelShots.clear();
         sShots.clear();
         sMostHealth.clear();
+        sGripHalf.clear();
+        sWallClimb = false;
+        sChange = {};
+        sMenuSaber = -1;
         sGuarded = nullptr;
         sControl = sCamValid = sFixed = sShowedOff = false;
         sFx.clear();
@@ -5598,8 +8557,7 @@ static void Register() {
         sLight = nullptr; // the scene threw its lights away
         sContact[0] = sContact[1] = {};
         sThrow = HELD;
-        sPhase = READY;
-        sSwing = nullptr;
+        SetPhase(READY, nullptr);
         EndAct();
         sSlowFall = sSwim = sLeaving = sRunning = false;
     });

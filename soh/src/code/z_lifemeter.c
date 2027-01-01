@@ -401,7 +401,9 @@ void HealthMeter_Draw(PlayState* play) {
     f32 sp144 = interfaceCtx->unk_22A * 0.1f;
     s32 curCombineModeSet = 0;
     u8* curBgImgLoaded = NULL;
-    s32 ddHeartCountMinusOne = gSaveContext.isDoubleDefenseAcquired ? totalHeartCount - 1 : -1;
+    s32 doubleDefense = gSaveContext.isDoubleDefenseAcquired &&
+                        GameInteractor_Should(VB_USE_DOUBLE_DEFENSE, true, (s32)gSaveContext.ship.quest.id);
+    s32 ddHeartCountMinusOne = doubleDefense ? totalHeartCount - 1 : -1;
     f32 HeartsScale = 0.7f;
     if (CVarGetInteger(CVAR_COSMETIC("HUD.HeartsCount.PosType"), 0) != ORIGINAL_LOCATION) {
         HeartsScale = CVarGetFloat(CVAR_COSMETIC("HUD.HeartsCount.Scale"), 0.7f);

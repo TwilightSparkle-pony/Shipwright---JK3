@@ -5,6 +5,7 @@
  */
 
 #include "z_en_zf.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_zf/object_zf.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/Enhancements/savestate_serialize.h"
@@ -285,7 +286,7 @@ s16 EnZf_SecondaryFloorCheck(EnZf* this, PlayState* play, f32 dist) {
 void EnZf_Init(Actor* thisx, PlayState* play) {
     s32 pad;
     EnZf* this = (EnZf*)thisx;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     EffectBlureInit1 blureInit;
     f32 posDiff;
 
@@ -411,7 +412,7 @@ s16 EnZf_FindPlatform(Vec3f* pos, s16 preferredIndex) {
 s16 EnZf_FindNextPlatformAwayFromPlayer(Vec3f* pos, s16 curPlatform, s16 arg2, PlayState* play) {
     f32 distToCurLoopPlatform;
     f32 platformMinDist = 585.0f;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 initialPlatform = curPlatform;
     f32 playerMaxDist = 400.0f;
     f32 smallMaxRange = 99998.0f;
@@ -484,7 +485,7 @@ s16 EnZf_FindNextPlatformAwayFromPlayer(Vec3f* pos, s16 curPlatform, s16 arg2, P
 s16 EnZf_FindNextPlatformTowardsPlayer(Vec3f* pos, s16 curPlatform, s16 arg2, PlayState* play) {
     s16 curLoopPlatform = PLATFORM_INDEX_DOWNSTAIRS_MAX;
     s16 minIndex = PLATFORM_INDEX_DOWNSTAIRS_MIN;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 nextPlatform = EnZf_FindPlatform(&player->actor.world.pos, -1);
     f32 minRange = 500.0f;
     f32 smallMaxRange = 99998.0f;
@@ -534,7 +535,7 @@ s16 EnZf_FindNextPlatformTowardsPlayer(Vec3f* pos, s16 curPlatform, s16 arg2, Pl
 // Player not targeting this or another EnZf?
 s32 EnZf_CanAttack(PlayState* play, EnZf* this) {
     Actor* targetedActor;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     if (this->actor.params >= ENZF_TYPE_LIZALFOS_MINIBOSS_A) { // miniboss
         if (player->stateFlags1 &
@@ -706,7 +707,7 @@ void func_80B45384(EnZf* this) {
 }
 
 void func_80B4543C(EnZf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 pad;
     s16 angleToPlayer = (this->actor.yawTowardsPlayer - this->headRot) - this->actor.shape.rot.y;
 
@@ -782,7 +783,7 @@ void EnZf_ApproachPlayer(EnZf* this, PlayState* play) {
     s16 sp48 = -1;
     f32 sp44 = 350.0f;
     f32 sp40 = 0.0f;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 sp30;
 
     if (this->actor.params >= ENZF_TYPE_LIZALFOS_MINIBOSS_A) { // miniboss
@@ -977,7 +978,7 @@ void func_80B4604C(EnZf* this) {
 void func_80B46098(EnZf* this, PlayState* play) {
     s32 pad;
     f32 phi_f2;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 temp_v0;
     s16 phi_v1;
 
@@ -1056,7 +1057,7 @@ void func_80B463E4(EnZf* this, PlayState* play) {
     s32 curKeyFrame;
     s32 prevKeyFrame;
     s32 playSpeed;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     f32 baseRange = 0.0f;
 
     Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 4000, 1);
@@ -1180,7 +1181,7 @@ void EnZf_SetupSlash(EnZf* this) {
 }
 
 void EnZf_Slash(EnZf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 rotDiff;
     s16 yawDiff;
 
@@ -1747,7 +1748,7 @@ void func_80B483E4(EnZf* this, PlayState* play) {
         Actor_TestFloorInDirection(&this->actor, play, 40.0f, (s16)(this->actor.shape.rot.y + 0x3FFF)) ||
         Actor_TestFloorInDirection(&this->actor, play, -40.0f, (s16)(this->actor.shape.rot.y + 0x3FFF))) {
         Animation_PlayLoop(&this->skelAnime, &gZfSidesteppingAnim);
-        player = GET_PLAYER(play);
+        player = JediMode_CombatPlayer(play);
         Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 4000, 1);
         playerRotY = player->actor.shape.rot.y;
 
@@ -1771,7 +1772,7 @@ void func_80B483E4(EnZf* this, PlayState* play) {
 void EnZf_CircleAroundPlayer(EnZf* this, PlayState* play) {
     s16 playerRot;
     s16 phi_v0_4;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 curKeyFrame;
     s32 prevKeyFrame;
     s32 playSpeed;

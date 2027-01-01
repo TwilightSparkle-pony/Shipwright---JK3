@@ -5,6 +5,7 @@
  */
 
 #include "z_en_wf.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "vt.h"
 #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
 #include "objects/object_wf/object_wf.h"
@@ -284,7 +285,7 @@ void EnWf_Destroy(Actor* thisx, PlayState* play) {
 }
 
 s32 EnWf_ChangeAction(PlayState* play, EnWf* this, s16 mustChoose) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 pad;
     s16 wallYawDiff;
     s16 playerYawDiff;
@@ -428,7 +429,7 @@ void EnWf_Wait(EnWf* this, PlayState* play) {
     s32 pad;
     s16 angle;
 
-    player = GET_PLAYER(play);
+    player = JediMode_CombatPlayer(play);
     SkelAnime_Update(&this->skelAnime);
 
     if (this->unk_2E2 != 0) {
@@ -501,7 +502,7 @@ void EnWf_RunAtPlayer(EnWf* this, PlayState* play) {
     s32 pad;
     f32 baseRange = 0.0f;
     s16 playerFacingAngleDiff;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 playSpeed;
 
     if (!EnWf_DodgeRanged(play, this)) {
@@ -641,7 +642,7 @@ void EnWf_RunAroundPlayer(EnWf* this, PlayState* play) {
     s32 animPrevFrame;
     s32 animFrameSpeedDiff;
     s32 animSpeed;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
 
     Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer + this->runAngle, 1, 4000, 1);
 
@@ -734,7 +735,7 @@ void EnWf_SetupSlash(EnWf* this) {
 }
 
 void EnWf_Slash(EnWf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 shapeAngleDiff = player->actor.shape.rot.y - this->actor.shape.rot.y;
     s16 yawAngleDiff = this->actor.yawTowardsPlayer - this->actor.shape.rot.y;
     s32 curFrame = this->skelAnime.curFrame;
@@ -804,7 +805,7 @@ void EnWf_SetupRecoilFromBlockedSlash(EnWf* this) {
 }
 
 void EnWf_RecoilFromBlockedSlash(EnWf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s16 angle1 = player->actor.shape.rot.y - this->actor.shape.rot.y;
     s16 angle2 = this->actor.yawTowardsPlayer - this->actor.shape.rot.y;
 
@@ -1014,7 +1015,7 @@ void EnWf_SetupBlocking(EnWf* this) {
 }
 
 void EnWf_Blocking(EnWf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 pad;
 
     if (this->actionTimer != 0) {
@@ -1070,7 +1071,7 @@ void EnWf_SetupSidestep(EnWf* this, PlayState* play) {
 
     Animation_Change(&this->skelAnime, &gWolfosRunningAnim, 1.0f, 0.0f, lastFrame, ANIMMODE_LOOP_INTERP, -4.0f);
 
-    player = GET_PLAYER(play);
+    player = JediMode_CombatPlayer(play);
     angle = player->actor.shape.rot.y + this->runAngle;
 
     if (Math_SinS(angle - this->actor.yawTowardsPlayer) > 0.0f) {
@@ -1095,7 +1096,7 @@ void EnWf_SetupSidestep(EnWf* this, PlayState* play) {
 
 void EnWf_Sidestep(EnWf* this, PlayState* play) {
     s16 angleDiff1;
-    Player* player = GET_PLAYER(play);
+    Player* player = JediMode_CombatPlayer(play);
     s32 animPrevFrame;
     s32 animFrameSpeedDiff;
     s32 animSpeed;
@@ -1160,7 +1161,7 @@ void EnWf_Sidestep(EnWf* this, PlayState* play) {
                 EnWf_SetupWait(this);
                 this->actionTimer = (Rand_ZeroOne() * 3.0f) + 1.0f;
             } else {
-                Player* player2 = GET_PLAYER(play);
+                Player* player2 = JediMode_CombatPlayer(play);
                 s16 angleDiff2 = player2->actor.shape.rot.y - this->actor.yawTowardsPlayer;
 
                 this->actor.world.rot.y = this->actor.shape.rot.y;

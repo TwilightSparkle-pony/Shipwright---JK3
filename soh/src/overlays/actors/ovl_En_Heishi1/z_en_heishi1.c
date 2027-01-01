@@ -5,6 +5,7 @@
  */
 
 #include "z_en_heishi1.h"
+#include "soh/Enhancements/JediMode/JediMode.h"
 #include "objects/object_sd/object_sd.h"
 #include "vt.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -394,7 +395,7 @@ void EnHeishi1_SetupWaitNight(EnHeishi1* this, PlayState* play) {
 void EnHeishi1_WaitNight(EnHeishi1* this, PlayState* play) {
     SkelAnime_Update(&this->skelAnime);
 
-    if (this->actor.xzDistToPlayer < 100.0f) {
+    if (!JediMode_MindAffected(&this->actor) && this->actor.xzDistToPlayer < 100.0f) {
         Message_StartTextbox(play, 0x702D, &this->actor);
         Sfx_PlaySfxCentered(NA_SE_SY_FOUND);
         osSyncPrintf(VT_FGCOL(GREEN) "☆☆☆☆☆ 発見！ ☆☆☆☆☆ \n" VT_RST); // "Discovered!"
@@ -434,7 +435,9 @@ void EnHeishi1_Update(Actor* thisx, PlayState* play) {
         this->actor.uncullZoneScale = 350.0f;
         this->actor.uncullZoneDownward = 700.0f;
 
-        if (this->type != 5) {
+        if (JediMode_MindAffected(thisx)) {
+            this->linkDetected = false; // also discard a search ball already in flight
+        } else if (this->type != 5) {
             path = this->path * 2;
             if ((sCamDataIdxs[path] == activeCam->camDataIdx) || (sCamDataIdxs[path + 1] == activeCam->camDataIdx)) {
                 if (!sPlayerIsCaught) {
